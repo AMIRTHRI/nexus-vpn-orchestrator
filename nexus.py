@@ -285,7 +285,7 @@ def protocol_matrix(report: HostReport, platform_hint: str = "unknown") -> list[
          "status": "CANDIDATE — END-TO-END TEST REQUIRED",
          "reason": "Needs a working TCP/TLS ingress and a compatible reverse-proxy path; HTTPS publication alone is not proof."},
         {"option": "Standard WireGuard",
-         "status": "BLOCKED BY UNKNOWN UDP INGRESS" if platform_is_webport else "UDP INGRESS UNKNOWN",
+         "status": "NOT VERIFIED — UDP INGRESS UNKNOWN" if platform_is_webport else "UDP INGRESS UNKNOWN",
          "reason": "Needs public inbound UDP and a successful peer handshake; full-tunnel routing may also need TUN and NET_ADMIN."},
         {"option": "Hysteria2 / TUIC",
          "status": "BLOCKED BY UNKNOWN UDP INGRESS" if platform_is_webport else "UDP INGRESS UNKNOWN",
@@ -335,11 +335,19 @@ def print_plan(plan: list[dict[str, str]]) -> None:
 
 def save_json(report: HostReport, path: str) -> None:
     target = Path(path).expanduser()
-    target.write_text(json.dumps(asdict(report), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    payload = json.dumps(asdict(report), indent=2, ensure_ascii=False) + "\n"
+    # Exclusive creation prevents accidentally overwriting an existing report.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    fd = os.open(target, flags, 0o600)
     try:
-        target.chmod(0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+    except Exception:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise
     print(f"Report saved to: {target}")
 
 
