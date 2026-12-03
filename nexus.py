@@ -1151,28 +1151,56 @@ def restore_backup(home: Path, backup_arg: str) -> None:
     p = paths(home)
     backup = Path(backup_arg).expanduser().resolve()
     backup_root = p["backups"].resolve()
-    if backup_root not in backup.parents or not backup.is_dir():
-        raise NexusError("Backup path must point to a directory inside NEXUS backups.")
+    internal_backup = backup_root in backup.parents
+    purge_backup = (
+        backup.parent == home.parent.resolve()
+        and backup.name.startswith(f"{home.name}-pre-purge-")
+    )
+    if not (internal_backup or purge_backup) or not backup.is_dir():
+        raise NexusError(
+            "Backup must be inside the NEXUS backup folder or be a NEXUS pre-purge backup beside the data folder."
+        )
     manifest = load_json(backup / "manifest.json", None)
     if not isinstance(manifest, dict):
         raise NexusError("Backup manifest is missing or invalid.")
-    require_confirm("RESTORE NEXUS BACKUP")
-    current = backup_files(home)
     allowed = {"bin/xray", "conf/config.json", "conf/clients.json", "conf/state.json",
                "system/nexus-xray.service"}
+    required = set(allowed)
+    if not required.issubset(set(manifest)):
+        raise NexusError("Backup is incomplete; it does not contain every required NEXUS service file.")
+    for relative, expected in manifest.items():
+        if relative not in allowed or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise NexusError(f"Backup manifest contains an invalid entry: {relative}")
+        source = backup / relative
+        if not source.is_file() or sha256_bytes(source.read_bytes()) != expected:
+            raise NexusError(f"Backup integrity verification failed: {relative}")
+
+    require_confirm("RESTORE NEXUS BACKUP")
+    uid, gid, _ = ensure_service_user()
+    ensure_dirs(p, uid, gid)
+    current = backup_files(home)
+    current_manifest = load_json(current / "manifest.json", {})
     try:
         for relative, expected in manifest.items():
-            if relative not in allowed:
-                raise NexusError(f"Backup contains an unsupported path: {relative}")
             source = backup / relative
-            if not source.is_file() or sha256_bytes(source.read_bytes()) != expected:
-                raise NexusError(f"Backup integrity verification failed: {relative}")
             target = SERVICE_FILE if relative == "system/nexus-xray.service" else home / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+
+        # Re-apply the service's required ownership and permission model.
+        os.chown(p["binary"], 0, gid)
+        os.chmod(p["binary"], 0o755)
+        os.chown(p["config"], 0, gid)
+        os.chmod(p["config"], 0o640)
+        for private_file in (p["registry"], p["state"]):
+            os.chown(private_file, 0, 0)
+            os.chmod(private_file, 0o600)
+        os.chown(SERVICE_FILE, 0, 0)
+        os.chmod(SERVICE_FILE, 0o644)
+
         systemctl("daemon-reload")
         xray_test(p["binary"], p["config"])
-        systemctl("restart", SERVICE_NAME)
+        systemctl("enable", "--now", SERVICE_NAME)
         if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
             raise NexusError("Restored service did not become active.")
         restored_state = load_state(home)
@@ -1182,19 +1210,24 @@ def restore_backup(home: Path, backup_arg: str) -> None:
         print(color(f"Backup restored. Pre-restore snapshot: {current}", "green"))
     except Exception:
         print(color(f"Restore failed. Attempting rollback from pre-restore snapshot: {current}", "red"))
-        current_manifest = load_json(current / "manifest.json", {})
-        for relative, expected in current_manifest.items():
-            if relative not in allowed:
-                continue
-            source = current / relative
-            if source.is_file() and sha256_bytes(source.read_bytes()) == expected:
+        try:
+            for relative in allowed:
                 target = SERVICE_FILE if relative == "system/nexus-xray.service" else home / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-        systemctl("daemon-reload", check=False)
-        if p["binary"].exists() and p["config"].exists():
-            xray_test(p["binary"], p["config"])
-            systemctl("restart", SERVICE_NAME, check=False)
+                if relative in current_manifest:
+                    source = current / relative
+                    if source.is_file() and sha256_bytes(source.read_bytes()) == current_manifest[relative]:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source, target)
+                else:
+                    target.unlink(missing_ok=True)
+            systemctl("daemon-reload", check=False)
+            if p["binary"].exists() and p["config"].exists() and SERVICE_FILE.exists():
+                xray_test(p["binary"], p["config"])
+                systemctl("enable", "--now", SERVICE_NAME, check=False)
+            else:
+                systemctl("disable", "--now", SERVICE_NAME, check=False)
+        except Exception as rollback_error:
+            print(color(f"Automatic rollback needs manual review: {rollback_error}", "red"))
         raise
 
 
