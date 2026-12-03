@@ -111,7 +111,7 @@ NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط 
 
     sudo python3 nexus.py uninstall --purge-data
 
-برای لغو پورت منتشرشده InstaBox نیز:
+حذف کامل پورت منتشرشده از داشبورد یا CLI مدیریتی InstaBox انجام می‌شود. دستور زیر فقط راهنمای حذف را نمایش می‌دهد؛ ابزار داخل ماشین به‌تنهایی مجوز حذف پورت از حساب را تضمین نمی‌کند:
 
     sudo python3 nexus.py uninstall --unpublish
 
