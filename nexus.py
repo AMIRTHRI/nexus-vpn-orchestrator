@@ -1,44 +1,57 @@
 #!/usr/bin/env python3
-"""NEXUS VPN ORCHESTRATOR — safe, read-only Linux preflight and deployment planner.
+"""NEXUS VPN ORCHESTRATOR — personal Xray deployment and host management.
 
-v0.2.0 deliberately does not install third-party panels or mutate host networking.
+v1.0.0 supports an authenticated VLESS/WebSocket service behind an HTTPS
+WebSocket publisher such as InstaBox Public Ports. It never deploys an open
+proxy and does not pretend local UDP support proves public UDP reachability.
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import grp
+import hashlib
 import json
 import os
 import platform
+import pwd
+import re
+import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-VERSION = "0.2.0"
+VERSION = "1.0.0"
 GITHUB = "https://github.com/AMIRTHRI/nexus-vpn-orchestrator"
+XRAY_API = "https://api.github.com/repos/XTLS/Xray-core/releases/latest"
+SERVICE_NAME = "nexus-xray"
+SERVICE_FILE = Path("/etc/systemd/system/nexus-xray.service")
 COLORS = {
     "reset": "\033[0m", "cyan": "\033[96m", "blue": "\033[94m",
     "magenta": "\033[95m", "green": "\033[92m", "yellow": "\033[93m",
     "red": "\033[91m", "dim": "\033[2m", "bold": "\033[1m",
 }
 CAPABILITIES = {
-    0: "CAP_CHOWN", 1: "CAP_DAC_OVERRIDE", 2: "CAP_DAC_READ_SEARCH",
-    3: "CAP_FOWNER", 4: "CAP_FSETID", 5: "CAP_KILL", 6: "CAP_SETGID",
-    7: "CAP_SETUID", 8: "CAP_SETPCAP", 9: "CAP_LINUX_IMMUTABLE",
-    10: "CAP_NET_BIND_SERVICE", 11: "CAP_NET_BROADCAST", 12: "CAP_NET_ADMIN",
-    13: "CAP_NET_RAW", 14: "CAP_IPC_LOCK", 15: "CAP_IPC_OWNER",
-    16: "CAP_SYS_MODULE", 17: "CAP_SYS_RAWIO", 18: "CAP_SYS_CHROOT",
-    19: "CAP_SYS_PTRACE", 20: "CAP_SYS_PACCT", 21: "CAP_SYS_ADMIN",
-    22: "CAP_SYS_BOOT", 23: "CAP_SYS_NICE", 24: "CAP_SYS_RESOURCE",
-    25: "CAP_SYS_TIME", 26: "CAP_SYS_TTY_CONFIG", 27: "CAP_MKNOD",
-    28: "CAP_LEASE", 29: "CAP_AUDIT_WRITE", 30: "CAP_AUDIT_CONTROL",
-    31: "CAP_SETFCAP", 32: "CAP_MAC_OVERRIDE", 33: "CAP_MAC_ADMIN",
-    34: "CAP_SYSLOG", 35: "CAP_WAKE_ALARM", 36: "CAP_BLOCK_SUSPEND",
-    37: "CAP_AUDIT_READ", 38: "CAP_PERFMON", 39: "CAP_BPF", 40: "CAP_CHECKPOINT_RESTORE",
+    10: "CAP_NET_BIND_SERVICE", 12: "CAP_NET_ADMIN", 13: "CAP_NET_RAW",
+    16: "CAP_SYS_MODULE", 21: "CAP_SYS_ADMIN", 39: "CAP_BPF",
 }
+
+
+class NexusError(RuntimeError):
+    """An expected operational error safe to display to the operator."""
 
 
 def color(text: str, tone: str) -> str:
@@ -62,8 +75,28 @@ def banner() -> None:
     print()
 
 
+def run_command(
+    argv: Sequence[str], *, timeout: float = 20, check: bool = True,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a fixed argument vector. No shell=True is used anywhere."""
+    try:
+        result = subprocess.run(
+            list(argv), input=input_text, capture_output=True, text=True,
+            stdin=subprocess.DEVNULL if input_text is None else None,
+            timeout=timeout, check=False,
+        )
+    except FileNotFoundError as exc:
+        raise NexusError(f"Required command is not installed: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise NexusError(f"Command timed out: {argv[0]}") from exc
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[-1200:]
+        raise NexusError(f"Command failed ({result.returncode}): {argv[0]}\n{detail}")
+    return result
+
+
 def run_readonly(argv: Sequence[str], timeout: float = 3.0) -> str | None:
-    """Run a fixed argument vector; no shell, stdin, or unbounded process."""
     if not argv or not shutil.which(argv[0]):
         return None
     try:
@@ -71,14 +104,12 @@ def run_readonly(argv: Sequence[str], timeout: float = 3.0) -> str | None:
             list(argv), stdin=subprocess.DEVNULL, capture_output=True,
             text=True, timeout=timeout, check=False,
         )
-        if result.returncode == 0:
-            return result.stdout.strip()
+        return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    return None
+        return None
 
 
-def read_file(path: str) -> str | None:
+def read_file(path: str | Path) -> str | None:
     try:
         return Path(path).read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
@@ -95,14 +126,6 @@ def parse_os_release(raw: str | None) -> dict[str, str]:
         key, value = line.split("=", 1)
         data[key] = value.strip().strip('"').strip("'")
     return data
-
-
-def bytes_available(path: str) -> int | None:
-    try:
-        stat = os.statvfs(path)
-        return stat.f_bavail * stat.f_frsize
-    except OSError:
-        return None
 
 
 def human_bytes(value: int | None) -> str:
@@ -142,30 +165,19 @@ def container_hint() -> str:
 
 
 def local_port_state(port: int, proto: str) -> str:
-    """Read Linux proc socket tables. This is local-only, not a public probe."""
     path = "/proc/net/tcp" if proto == "tcp" else "/proc/net/udp"
     raw = read_file(path)
     if raw is None:
         return "unknown"
-    try:
-        target = f"{port:04X}"
-        for line in raw.splitlines()[1:]:
-            fields = line.split()
-            if len(fields) > 3 and fields[1].rsplit(":", 1)[-1].upper() == target:
-                state = fields[3]
-                if proto == "tcp":
-                    return "LISTEN" if state == "0A" else f"present(state={state})"
-                return "bound"
-        return "no local socket found"
-    except (IndexError, ValueError):
-        return "unknown"
-
-
-@dataclass
-class Finding:
-    name: str
-    value: str
-    status: str = "INFO"
+    target = f"{port:04X}"
+    for line in raw.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 3 and fields[1].rsplit(":", 1)[-1].upper() == target:
+            state = fields[3]
+            if proto == "tcp":
+                return "LISTEN" if state == "0A" else f"present(state={state})"
+            return "bound"
+    return "no local socket found"
 
 
 @dataclass
@@ -219,7 +231,7 @@ def collect_report() -> HostReport:
         container=container_hint(),
         cpu_count=os.cpu_count(),
         memory_bytes=mem_kb * 1024 if mem_kb else None,
-        disk_free_bytes=bytes_available("/"),
+        disk_free_bytes=shutil.disk_usage("/").free,
         tun_exists=tun.exists(),
         tun_readable=os.access(tun, os.R_OK),
         tun_writable=os.access(tun, os.W_OK),
@@ -232,12 +244,36 @@ def collect_report() -> HostReport:
         interfaces=run_readonly(["ip", "-brief", "address"]) or "unknown",
         firewall_tools=firewall,
         ports={f"{proto}/{port}": local_port_state(port, proto)
-               for proto in ("tcp", "udp") for port in (80, 443, 51820, 3478)},
+               for proto in ("tcp", "udp") for port in (80, 443, 51820, 3478, 18080)},
     )
 
 
 def yes(value: bool | None) -> str:
     return "yes" if value is True else "no" if value is False else "unknown"
+
+
+def protocol_matrix(report: HostReport, platform_hint: str = "unknown") -> list[dict[str, str]]:
+    linux = sys.platform.startswith("linux")
+    tun = report.tun_exists and report.tun_readable and report.tun_writable
+    net_admin = report.cap_net_admin
+    platform_is_webport = platform_hint.lower() in {"instabox", "https-only", "web-only"}
+    return [
+        {"option": "VLESS / Xray over WebSocket + HTTPS",
+         "status": "SUPPORTED PATH — VERIFY PUBLIC PORT" if platform_is_webport else "CANDIDATE — END-TO-END TEST REQUIRED",
+         "reason": "Requires an HTTP WebSocket publisher and a successful authenticated client test."},
+        {"option": "Standard WireGuard",
+         "status": "NOT DOCUMENTED — UDP INGRESS UNAVAILABLE" if platform_is_webport else "UDP INGRESS UNKNOWN",
+         "reason": "Needs public inbound UDP and a successful peer handshake; a local bind is not enough."},
+        {"option": "Hysteria2 / TUIC",
+         "status": "NOT DOCUMENTED — UDP INGRESS UNAVAILABLE" if platform_is_webport else "UDP INGRESS UNKNOWN",
+         "reason": "QUIC is UDP-based; no public UDP capability is assumed."},
+        {"option": "AmneziaWG",
+         "status": "UDP INGRESS UNKNOWN",
+         "reason": "Userspace mode can avoid a kernel module but does not remove the UDP transport requirement."},
+        {"option": "Xray / sing-box TUN mode",
+         "status": "HOST CAPABILITY CHECK REQUIRED",
+         "reason": f"Linux={yes(linux)}, TUN device usable={yes(tun)}, CAP_NET_ADMIN={yes(net_admin)}."},
+    ]
 
 
 def render_report(report: HostReport) -> None:
@@ -267,36 +303,9 @@ def render_report(report: HostReport) -> None:
     for name, value in report.ports.items():
         print(f"  {name:<14} {value}")
     print()
-    print(color("INTERPRETATION", "bold"))
-    print("- A local listener or UDP bind does not prove an Internet client can reach it.")
-    print("- A platform HTTPS URL is not proof of arbitrary TCP/UDP forwarding.")
-    print("- A working VPN requires a real client handshake and successful traffic test.")
-    print("- Missing TUN or NET_ADMIN can block kernel-routed/full-tunnel configurations.")
+    print("A local listener is not proof of public reachability.")
+    print("A VPN is verified only after a real client handshake and traffic test.")
     print()
-
-
-def protocol_matrix(report: HostReport, platform_hint: str = "unknown") -> list[dict[str, str]]:
-    linux = sys.platform.startswith("linux")
-    tun = report.tun_exists and report.tun_readable and report.tun_writable
-    net_admin = report.cap_net_admin
-    platform_is_webport = platform_hint.lower() in {"instabox", "https-only", "web-only"}
-    return [
-        {"option": "VLESS / Xray over WebSocket or XHTTP + TLS",
-         "status": "CANDIDATE — END-TO-END TEST REQUIRED",
-         "reason": "Needs a working TCP/TLS ingress and a compatible reverse-proxy path; HTTPS publication alone is not proof."},
-        {"option": "Standard WireGuard",
-         "status": "NOT VERIFIED — UDP INGRESS UNKNOWN" if platform_is_webport else "UDP INGRESS UNKNOWN",
-         "reason": "Needs public inbound UDP and a successful peer handshake; full-tunnel routing may also need TUN and NET_ADMIN."},
-        {"option": "Hysteria2 / TUIC",
-         "status": "BLOCKED BY UNKNOWN UDP INGRESS" if platform_is_webport else "UDP INGRESS UNKNOWN",
-         "reason": "QUIC is UDP-based; local UDP socket state does not establish public reachability."},
-        {"option": "AmneziaWG",
-         "status": "UDP INGRESS UNKNOWN",
-         "reason": "Userspace mode can avoid a kernel module but does not remove the UDP transport requirement."},
-        {"option": "Xray / sing-box TUN mode",
-         "status": "HOST CAPABILITY CHECK REQUIRED",
-         "reason": f"Linux={yes(linux)}, TUN device usable={yes(tun)}, CAP_NET_ADMIN={yes(net_admin)}."},
-    ]
 
 
 def print_matrix(report: HostReport, platform_hint: str) -> None:
@@ -306,118 +315,1023 @@ def print_matrix(report: HostReport, platform_hint: str) -> None:
     print()
 
 
-def make_plan(report: HostReport, panel: str, platform_hint: str) -> list[dict[str, str]]:
-    notes = {
-        "3x-ui": "Official upstream installer is a privileged third-party script; v0.2.0 does not execute it.",
-        "hiddify": "Official deployment expects a supported Ubuntu host with ports 80/443 free; v0.2.0 does not execute it.",
-        "marzban": "Xray-centric panel; current upstream install and node requirements must be pinned and reviewed.",
-        "remnawave": "Requires separate panel/node components and Docker; likely unsuitable if container privileges are restricted.",
-        "s-ui": "sing-box panel; exact upstream release and platform requirements must be checked before install.",
-        "none": "No panel selected; diagnostics only.",
+def default_data_dir(platform_hint: str = "unknown") -> Path:
+    if os.getenv("NEXUS_HOME"):
+        return Path(os.environ["NEXUS_HOME"]).expanduser()
+    if platform_hint.lower() == "instabox" or Path("/data").is_dir():
+        return Path("/data/nexus")
+    return Path("/opt/nexus")
+
+
+def paths(home: Path) -> dict[str, Path]:
+    return {
+        "home": home, "bin": home / "bin", "conf": home / "conf",
+        "clients": home / "clients", "backups": home / "backups",
+        "logs": home / "logs", "tmp": home / "tmp",
+        "binary": home / "bin" / "xray",
+        "config": home / "conf" / "config.json",
+        "registry": home / "conf" / "clients.json",
+        "state": home / "conf" / "state.json",
     }
-    return [
-        {"phase": "READ ONLY", "action": "Collect host, OS, architecture, kernel, init, container, TUN and capability data."},
-        {"phase": "READ ONLY", "action": f"Evaluate network constraints for platform hint: {platform_hint}."},
-        {"phase": "REVIEW", "action": f"Selected panel: {panel}. {notes[panel]}"},
-        {"phase": "REVIEW", "action": "Confirm the platform permits the intended personal VPN/proxy use."},
-        {"phase": "BLOCKED", "action": "Do not install UDP-based services until public UDP ingress is independently proven."},
-        {"phase": "NOT IMPLEMENTED", "action": "No package install, firewall change, service creation, sysctl write or panel script execution occurs in this release."},
+
+
+def atomic_write(path: Path, data: str | bytes, mode: int = 0o600,
+                 owner: int | None = None, group: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    temp_path = Path(temp_name)
+    try:
+        os.fchmod(fd, mode)
+        if owner is not None or group is not None:
+            os.fchown(fd, -1 if owner is None else owner, -1 if group is None else group)
+        if isinstance(data, bytes):
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def write_json(path: Path, value: Any, mode: int = 0o600,
+               owner: int | None = None, group: int | None = None) -> None:
+    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n",
+                 mode, owner, group)
+
+
+def load_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except (OSError, json.JSONDecodeError) as exc:
+        raise NexusError(f"Could not read valid JSON from {path}: {exc}") from exc
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def http_get(url: str, max_bytes: int = 64 * 1024 * 1024) -> bytes:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": f"NEXUS-VPN-Orchestrator/{VERSION}",
+                      "Accept": "application/vnd.github+json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise NexusError(f"Download exceeded safety limit: {url}")
+            return data
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise NexusError(f"Download failed from {url}: {exc}") from exc
+
+
+def xray_asset_name() -> str:
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64"}:
+        return "Xray-linux-64.zip"
+    if machine in {"aarch64", "arm64"}:
+        return "Xray-linux-arm64-v8a.zip"
+    raise NexusError(f"Unsupported architecture for official Xray asset: {machine}")
+
+
+def fetch_verified_xray(stage: Path) -> tuple[Path, str, str]:
+    release_data = json.loads(http_get(XRAY_API, 2 * 1024 * 1024).decode("utf-8"))
+    if release_data.get("draft") or release_data.get("prerelease"):
+        raise NexusError("GitHub returned a draft/prerelease; refusing non-stable release.")
+    tag = str(release_data.get("tag_name", ""))
+    if not tag:
+        raise NexusError("Latest stable Xray release has no tag.")
+    wanted = xray_asset_name()
+    assets = {a.get("name"): a for a in release_data.get("assets", [])}
+    if wanted not in assets or f"{wanted}.dgst" not in assets:
+        raise NexusError(f"Release {tag} does not publish both {wanted} and its .dgst checksum.")
+    archive = http_get(assets[wanted]["browser_download_url"])
+    digest_file = http_get(assets[f"{wanted}.dgst"]["browser_download_url"], 16 * 1024)
+    match = re.search(rb"(?m)^256=\s*([0-9a-fA-F]{64})\s*$", digest_file)
+    if not match:
+        raise NexusError("Official Xray .dgst file has no recognizable SHA256 line; refusing install.")
+    expected = match.group(1).decode("ascii").lower()
+    actual = sha256_bytes(archive)
+    if not secrets.compare_digest(expected, actual):
+        raise NexusError("Xray archive SHA256 verification failed.")
+    stage.mkdir(parents=True, exist_ok=True)
+    archive_path = stage / wanted
+    atomic_write(archive_path, archive, 0o600)
+    extracted = None
+    with zipfile.ZipFile(archive_path) as zf:
+        for info in zf.infolist():
+            name = Path(info.filename).name
+            if info.is_dir() or name not in {"xray", "geoip.dat", "geosite.dat"}:
+                continue
+            if info.file_size > 100 * 1024 * 1024:
+                raise NexusError(f"Unexpectedly large Xray release member: {name}")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise NexusError(f"Refusing symlink in Xray archive: {name}")
+            payload = zf.read(info)
+            target = stage / name
+            atomic_write(target, payload, 0o755 if name == "xray" else 0o644)
+            if name == "xray":
+                extracted = target
+    if extracted is None:
+        raise NexusError("Official Xray archive did not contain an xray executable.")
+    return extracted, tag, actual
+
+
+def ensure_root() -> None:
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        raise NexusError("This operation requires root. Run it inside the machine with sudo/root.")
+
+
+def ensure_systemd() -> None:
+    if not shutil.which("systemctl") or not Path("/run/systemd/system").exists():
+        raise NexusError("A running systemd instance is required for reliable auto-start and service management.")
+
+
+def ensure_service_user() -> tuple[int, int, bool]:
+    try:
+        user = pwd.getpwnam("nexus")
+        group = grp.getgrnam("nexus")
+        if user.pw_uid == 0 or group.gr_gid == 0:
+            raise NexusError("The existing nexus service account is privileged; refusing to use it.")
+        return user.pw_uid, group.gr_gid, False
+    except KeyError:
+        if not shutil.which("useradd"):
+            raise NexusError("useradd is required to create an unprivileged Xray service account.")
+        run_command(["useradd", "--system", "--user-group", "--no-create-home",
+                     "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "nexus"])
+        user = pwd.getpwnam("nexus")
+        group = grp.getgrnam("nexus")
+        if user.pw_uid == 0 or group.gr_gid == 0:
+            raise NexusError("Failed to create an unprivileged service account.")
+        return user.pw_uid, group.gr_gid, True
+
+
+def ensure_dirs(p: dict[str, Path], uid: int, gid: int) -> None:
+    for key in ("home", "bin", "conf", "logs", "backups", "clients", "tmp"):
+        p[key].mkdir(parents=True, exist_ok=True)
+    os.chown(p["home"], 0, gid)
+    os.chmod(p["home"], 0o750)
+    for key in ("bin", "conf"):
+        os.chown(p[key], 0, gid)
+        os.chmod(p[key], 0o750)
+    os.chown(p["logs"], uid, gid)
+    os.chmod(p["logs"], 0o750)
+    os.chown(p["backups"], 0, 0)
+    os.chmod(p["backups"], 0o700)
+    os.chown(p["clients"], 0, 0)
+    os.chmod(p["clients"], 0o700)
+    os.chown(p["tmp"], 0, 0)
+    os.chmod(p["tmp"], 0o700)
+
+
+def validate_label(label: str) -> str:
+    normalized = re.sub(r"[^A-Za-z0-9._-]+", "-", label.strip()).strip("-.")
+    if not normalized or len(normalized) > 40:
+        raise NexusError("Client label must contain 1–40 letters, numbers, dots, underscores or hyphens.")
+    return normalized
+
+
+def normalize_host(raw: str) -> str:
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+    if parsed.scheme != "https" or not parsed.hostname or parsed.path not in {"", "/"}:
+        raise NexusError("Endpoint must be an HTTPS hostname or URL without a path.")
+    host = parsed.hostname.lower().rstrip(".")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", host) or ".." in host:
+        raise NexusError("Invalid public endpoint hostname.")
+    return host
+
+
+def make_vless_uri(host: str, path: str, client_uuid: str, label: str) -> str:
+    query = urllib.parse.urlencode({
+        "encryption": "none", "security": "tls", "sni": host,
+        "type": "ws", "host": host, "path": path,
+    }, quote_via=urllib.parse.quote)
+    return f"vless://{client_uuid}@{host}:443?{query}#{urllib.parse.quote(label)}"
+
+
+def xray_server_config(port: int, ws_path: str, clients: list[dict[str, str]], home: Path) -> dict[str, Any]:
+    return {
+        "log": {"loglevel": "warning", "access": str(home / "logs" / "access.log"),
+                "error": str(home / "logs" / "error.log")},
+        "inbounds": [{
+            "tag": "nexus-vless-ws", "listen": "0.0.0.0", "port": port,
+            "protocol": "vless",
+            "settings": {
+                "clients": [{"id": c["uuid"], "email": c["label"]} for c in clients],
+                "decryption": "none",
+            },
+            "streamSettings": {
+                "network": "ws", "security": "none",
+                "wsSettings": {"path": ws_path},
+            },
+            "sniffing": {"enabled": False},
+        }],
+        "outbounds": [
+            {"tag": "direct", "protocol": "freedom", "settings": {}},
+            {"tag": "blocked", "protocol": "blackhole", "settings": {}},
+        ],
+    }
+
+
+def systemd_unit(home: Path) -> str:
+    return f"""[Unit]
+Description=NEXUS personal VLESS/WebSocket service (Xray-core)
+Documentation={GITHUB}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=nexus
+Group=nexus
+WorkingDirectory={home}
+ExecStart={home}/bin/xray run -config {home}/conf/config.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths={home}/logs
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def xray_test(binary: Path, config: Path) -> None:
+    result = run_command([str(binary), "run", "-test", "-config", str(config)], timeout=15, check=False)
+    if result.returncode != 0:
+        raise NexusError("Xray rejected the generated configuration:\n" +
+                         (result.stderr or result.stdout or "no diagnostic")[-1600:])
+
+
+def systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return run_command(["systemctl", *args], timeout=30, check=check)
+
+
+def backup_files(home: Path, include_binary: bool = True) -> Path:
+    p = paths(home)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = p["backups"] / f"backup-{stamp}-{secrets.token_hex(3)}"
+    dest.mkdir(parents=True, mode=0o700)
+    files = [p["config"], p["registry"], p["state"], SERVICE_FILE]
+    if include_binary:
+        files.append(p["binary"])
+    manifest: dict[str, str] = {}
+    for source in files:
+        if source.is_file():
+            relative = "system/nexus-xray.service" if source == SERVICE_FILE else str(source.relative_to(home))
+            target = dest / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            manifest[relative] = sha256_bytes(target.read_bytes())
+    write_json(dest / "manifest.json", manifest, 0o600)
+    return dest
+
+
+def load_state(home: Path) -> dict[str, Any]:
+    return load_json(paths(home)["state"], {})
+
+
+def load_registry(home: Path) -> list[dict[str, str]]:
+    registry = load_json(paths(home)["registry"], {"clients": []})
+    if not isinstance(registry, dict) or not isinstance(registry.get("clients"), list):
+        raise NexusError("Client registry format is invalid.")
+    return registry["clients"]
+
+
+def save_client_profile(home: Path, host: str, ws_path: str, client: dict[str, str]) -> Path:
+    folder = paths(home)["clients"]
+    folder.mkdir(parents=True, exist_ok=True)
+    profile = make_vless_uri(host, ws_path, client["uuid"], client["label"])
+    target = folder / f"{client['label']}.txt"
+    atomic_write(target, profile + "\n", 0o600)
+    qr_path = folder / f"{client['label']}.png"
+    if shutil.which("qrencode"):
+        try:
+            run_command(["qrencode", "-o", str(qr_path), "-s", "8"], input_text=profile)
+            os.chmod(qr_path, 0o600)
+        except NexusError:
+            qr_path.unlink(missing_ok=True)
+    else:
+        try:
+            import qrcode
+            image = qrcode.make(profile)
+            image.save(qr_path)
+            os.chmod(qr_path, 0o600)
+        except ImportError:
+            pass
+    return target
+
+
+def create_instabox_public_port(port: int) -> str:
+    if not shutil.which("instabox-port"):
+        raise NexusError(
+            "instabox-port CLI not found. Install/enable the official InstaBox port tool "
+            "inside the machine, then run the install again with --publish."
+        )
+    result = run_command(
+        ["instabox-port", "publish", str(port), "--name", "NEXUS Personal VPN"],
+        timeout=45, check=False,
+    )
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    if result.returncode != 0:
+        raise NexusError("InstaBox could not publish the WebSocket port:\n" + output[-1200:])
+    matches = re.findall(r"https://[A-Za-z0-9.-]+", output)
+    if not matches:
+        raise NexusError(
+            "Port publish returned no URL. The service is running; publish the local port "
+            "in InstaBox, then set it with the set-endpoint command."
+        )
+    return normalize_host(matches[-1])
+
+
+def verify_local_ws(port: int, ws_path: str) -> tuple[bool, str]:
+    key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+    request = (
+        f"GET {ws_path} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    ).encode("ascii")
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+            sock.settimeout(3)
+            sock.sendall(request)
+            response = sock.recv(2048).decode("latin1", errors="replace")
+        status = response.splitlines()[0] if response else "empty response"
+        return response.startswith("HTTP/1.1 101") or response.startswith("HTTP/1.0 101"), status
+    except OSError as exc:
+        return False, str(exc)
+
+
+def verify_public_ws(host: str, ws_path: str) -> tuple[bool, str]:
+    key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+    request = (
+        f"GET {ws_path} HTTP/1.1\r\nHost: {host}\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    ).encode("ascii")
+    try:
+        raw = socket.create_connection((host, 443), timeout=7)
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as sock:
+            sock.settimeout(7)
+            sock.sendall(request)
+            response = sock.recv(4096).decode("latin1", errors="replace")
+        status = response.splitlines()[0] if response else "empty response"
+        return response.startswith("HTTP/1.1 101") or response.startswith("HTTP/1.0 101"), status
+    except (OSError, ssl.SSLError) as exc:
+        return False, str(exc)
+
+
+def socks5_connect(sock: socket.socket, host: str, port: int) -> None:
+    sock.sendall(b"\x05\x01\x00")
+    if sock.recv(2) != b"\x05\x00":
+        raise NexusError("Local Xray client did not accept SOCKS5 no-auth negotiation.")
+    host_bytes = host.encode("idna")
+    if len(host_bytes) > 255:
+        raise NexusError("Probe target hostname is too long.")
+    sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host_bytes)]) + host_bytes + port.to_bytes(2, "big"))
+    header = sock.recv(4)
+    if len(header) != 4 or header[1] != 0:
+        code = header[1] if len(header) > 1 else "unknown"
+        raise NexusError(f"Xray outbound connection failed (SOCKS status {code}).")
+    atyp = header[3]
+    if atyp == 1:
+        sock.recv(4)
+    elif atyp == 3:
+        length = sock.recv(1)[0]
+        sock.recv(length)
+    elif atyp == 4:
+        sock.recv(16)
+    sock.recv(2)
+
+
+def full_vless_probe(home: Path, host: str, ws_path: str, client_uuid: str,
+                     target: str = "example.com") -> tuple[bool, str]:
+    binary = paths(home)["binary"]
+    temp_dir = paths(home)["tmp"]
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    probe_sock = socket.socket()
+    probe_sock.bind(("127.0.0.1", 0))
+    socks_port = probe_sock.getsockname()[1]
+    probe_sock.close()
+    client_config = {
+        "log": {"loglevel": "none"},
+        "inbounds": [{
+            "listen": "127.0.0.1", "port": socks_port, "protocol": "socks",
+            "settings": {"auth": "noauth", "udp": False},
+        }],
+        "outbounds": [{
+            "tag": "proxy", "protocol": "vless",
+            "settings": {"vnext": [{
+                "address": host, "port": 443,
+                "users": [{"id": client_uuid, "encryption": "none"}],
+            }]},
+            "streamSettings": {
+                "network": "ws", "security": "tls",
+                "tlsSettings": {"serverName": host, "allowInsecure": False},
+                "wsSettings": {"path": ws_path},
+            },
+        }],
+    }
+    fd, config_name = tempfile.mkstemp(prefix="probe-", suffix=".json", dir=str(temp_dir))
+    config_path = Path(config_name)
+    process = None
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(client_config, stream)
+        process = subprocess.Popen(
+            [str(binary), "run", "-config", str(config_path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True,
+        )
+        time.sleep(2)
+        if process.poll() is not None:
+            raise NexusError("Temporary Xray client exited before the connection test.")
+        raw = socket.create_connection(("127.0.0.1", socks_port), timeout=6)
+        socks5_connect(raw, target, 443)
+        context = ssl.create_default_context()
+        with context.wrap_socket(raw, server_hostname=target) as tls_sock:
+            tls_sock.settimeout(8)
+            tls_sock.sendall(
+                f"GET / HTTP/1.1\r\nHost: {target}\r\nUser-Agent: NEXUS-health-check\r\nConnection: close\r\n\r\n".encode()
+            )
+            response = tls_sock.recv(1024).decode("latin1", errors="replace")
+        status = response.splitlines()[0] if response else "empty HTTP response"
+        ok = " 200 " in status or " 301 " in status or " 302 " in status
+        return ok, status
+    except (OSError, ssl.SSLError, NexusError) as exc:
+        return False, str(exc)
+    finally:
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+        config_path.unlink(missing_ok=True)
+
+
+def require_confirm(phrase: str) -> None:
+    print(color(f"\nThis operation changes the machine. Type exactly: {phrase}", "yellow"))
+    response = input("> ").strip()
+    if response != phrase:
+        raise NexusError("Confirmation did not match. No operation was performed.")
+
+
+def install_plan(platform_hint: str, port: int, host: str | None, publish: bool,
+                 data_dir: Path) -> list[str]:
+    rows = [
+        "Install latest stable Xray-core from the official XTLS/Xray-core GitHub release.",
+        "Verify the official .dgst SHA256 checksum before extracting the binary.",
+        f"Store binary, configuration, backups and logs under {data_dir}.",
+        "Create an unprivileged system account and a hardened systemd service.",
+        f"Run VLESS over WebSocket on local TCP port {port}; no inbound UDP is configured.",
     ]
+    if publish:
+        rows.append("Publish that local HTTP/WebSocket port as a PUBLIC InstaBox HTTPS port.")
+    if host:
+        rows.append(f"Use HTTPS endpoint {host}:443 for client profiles.")
+    else:
+        rows.append("Determine the endpoint hostname from the InstaBox port-publish result.")
+    rows.extend([
+        "Generate one UUID-authenticated client profile for a personal device.",
+        "Validate the Xray configuration and local WebSocket handshake.",
+        "Do not claim phone or public Internet success until an end-to-end test passes.",
+    ])
+    return rows
 
 
-def print_plan(plan: list[dict[str, str]]) -> None:
-    print(color("DEPLOYMENT PLAN — DRY RUN ONLY", "bold"))
-    for item in plan:
-        tone = "green" if item["phase"] == "READ ONLY" else "yellow" if item["phase"] in {"BLOCKED", "NOT IMPLEMENTED"} else "cyan"
-        print(f" [{color(item['phase'], tone)}] {item['action']}")
+def install_xray(args: argparse.Namespace) -> None:
+    ensure_root()
+    ensure_systemd()
+    port = args.port
+    if not 1024 <= port <= 65535:
+        raise NexusError("Port must be between 1024 and 65535.")
+    if local_port_state(port, "tcp") != "no local socket found":
+        raise NexusError(f"TCP port {port} is already in use or its state is unknown.")
+    home = Path(args.data_dir).expanduser().resolve() if args.data_dir else default_data_dir(args.platform)
+    if args.platform == "instabox" and not Path("/data").is_dir():
+        raise NexusError("InstaBox mode expects the persistent /data directory; it was not found.")
+    p = paths(home)
+    if home.exists() and any(home.iterdir()):
+        raise NexusError(f"Target data directory is not empty: {home}. Choose an empty directory.")
+    if p["binary"].exists() or SERVICE_FILE.exists() or p["config"].exists():
+        raise NexusError("A NEXUS/Xray installation already exists. Use status, backup or update.")
+    host = normalize_host(args.host) if args.host else None
+    plan = install_plan(args.platform, port, host, args.publish, home)
+    banner()
+    print(color("INSTALLATION PLAN", "bold"))
+    for i, item in enumerate(plan, 1):
+        print(f" {i:02d}. {item}")
     print()
+    if args.publish and args.platform != "instabox":
+        raise NexusError("--publish is only available in InstaBox mode.")
+    if args.platform == "instabox":
+        print(color(
+            "NOTICE: InstaBox HTTP/WebSocket publishing is supported. The endpoint is public; "
+            "only clients holding the VLESS UUID can authenticate. Use only your own devices "
+            "and personal traffic under the current paid-plan Terms.",
+            "yellow",
+        ))
+    if not args.host and not args.publish:
+        raise NexusError("Provide --host for an already-published port, or use --publish in InstaBox.")
+    require_confirm("INSTALL NEXUS PERSONAL VPN")
+
+    uid, gid, user_created = ensure_service_user()
+    home_preexisting_empty = home.exists()
+    started = False
+    stage = Path(tempfile.mkdtemp(prefix="nexus-stage-", dir="/tmp"))
+    try:
+        ensure_dirs(p, uid, gid)
+        print(color("Downloading and verifying official Xray release…", "cyan"))
+        extracted, tag, digest = fetch_verified_xray(stage)
+        shutil.copy2(extracted, p["binary"])
+        os.chmod(p["binary"], 0o755)
+        os.chown(p["binary"], 0, gid)
+
+        client = {"label": validate_label(args.label), "uuid": str(uuid.uuid4()),
+                  "created_at": datetime.now(timezone.utc).isoformat()}
+        registry = {"clients": [client]}
+        ws_path = "/nexus/" + secrets.token_urlsafe(24)
+        server_config = xray_server_config(port, ws_path, [client], home)
+        write_json(p["registry"], registry, 0o600)
+        write_json(p["config"], server_config, 0o640, 0, gid)
+        os.chown(p["registry"], 0, 0)
+        write_json(p["state"], {
+            "version": VERSION, "xray_version": tag, "xray_sha256": digest,
+            "platform": args.platform, "port": port, "ws_path": ws_path,
+            "host": host, "installed_at": datetime.now(timezone.utc).isoformat(),
+        }, 0o600)
+
+        xray_test(p["binary"], p["config"])
+        atomic_write(SERVICE_FILE, systemd_unit(home), 0o644, 0, 0)
+        systemctl("daemon-reload")
+        systemctl("enable", "--now", SERVICE_NAME)
+        started = True
+        time.sleep(1)
+        active = systemctl("is-active", SERVICE_NAME, check=False).stdout.strip()
+        if active != "active":
+            raise NexusError(f"systemd service did not become active (state: {active or 'unknown'}).")
+        local_ok, local_status = verify_local_ws(port, ws_path)
+        if not local_ok:
+            raise NexusError(f"Local WebSocket health check failed: {local_status}")
+
+        if args.publish:
+            host = create_instabox_public_port(port)
+        if host:
+            state = load_state(home)
+            state["host"] = host
+            write_json(p["state"], state, 0o600)
+            profile_path = save_client_profile(home, host, ws_path, client)
+        else:
+            profile_path = None
+        print(color("\nNEXUS service installed and running.", "green"))
+        print(f"Xray release: {tag} (SHA256 verified)")
+        print(f"Service: {SERVICE_NAME} — {active}")
+        print(f"Local WebSocket: {local_status}")
+        if host:
+            print(f"Public endpoint: https://{host}/")
+            print(f"Client profile: {profile_path}")
+            print("The VLESS URI is stored in a mode-0600 file. Use list-clients to see labels.")
+            print("Run verify --full to test the full path from this machine.")
+        else:
+            print("Endpoint not set. Publish the port, then run set-endpoint HOSTNAME.")
+        if args.platform == "instabox":
+            print("For persistent availability on a paid plan, review InstaBox auto-suspend settings.")
+    except Exception:
+        if started:
+            systemctl("disable", "--now", SERVICE_NAME, check=False)
+        SERVICE_FILE.unlink(missing_ok=True)
+        systemctl("daemon-reload", check=False)
+        if home.exists() and (not home_preexisting_empty or any(home.iterdir())):
+            shutil.rmtree(home, ignore_errors=True)
+        if user_created:
+            run_command(["userdel", "nexus"], check=False)
+        raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
-def save_json(report: HostReport, path: str) -> None:
+def get_live_config(home: Path) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any]]:
+    p = paths(home)
+    if not p["config"].is_file() or not p["state"].is_file():
+        raise NexusError("NEXUS is not installed in this data directory.")
+    return load_json(p["config"], {}), load_registry(home), load_state(home)
+
+
+def apply_registry(home: Path, registry: list[dict[str, str]], config: dict[str, Any],
+                   backup: bool = True) -> None:
+    p = paths(home)
+    if backup:
+        backup_files(home)
+    config["inbounds"][0]["settings"]["clients"] = [
+        {"id": item["uuid"], "email": item["label"]} for item in registry
+    ]
+    gid = grp.getgrnam("nexus").gr_gid
+    write_json(p["registry"], {"clients": registry}, 0o600)
+    os.chown(p["registry"], 0, 0)
+    write_json(p["config"], config, 0o640, 0, gid)
+    xray_test(p["binary"], p["config"])
+    systemctl("restart", SERVICE_NAME)
+    active = systemctl("is-active", SERVICE_NAME, check=False).stdout.strip()
+    if active != "active":
+        raise NexusError("Service restart failed after client registry update.")
+
+
+def add_client(home: Path, label: str) -> None:
+    config, registry, state = get_live_config(home)
+    normalized = validate_label(label)
+    if any(c["label"].lower() == normalized.lower() for c in registry):
+        raise NexusError("A client with that label already exists.")
+    require_confirm("ADD PERSONAL DEVICE")
+    client = {"label": normalized, "uuid": str(uuid.uuid4()),
+              "created_at": datetime.now(timezone.utc).isoformat()}
+    apply_registry(home, registry + [client], config)
+    if state.get("host"):
+        profile = save_client_profile(home, state["host"], state["ws_path"], client)
+        print(f"Profile saved with private file permissions: {profile}")
+    print(color(f"Client '{normalized}' added.", "green"))
+    print("The profile contains a private UUID. Import it only on your own device.")
+
+
+def remove_client(home: Path, label: str) -> None:
+    config, registry, _ = get_live_config(home)
+    normalized = validate_label(label)
+    updated = [c for c in registry if c["label"].lower() != normalized.lower()]
+    if len(updated) == len(registry):
+        raise NexusError(f"Client not found: {normalized}")
+    if not updated:
+        raise NexusError("Refusing to remove the last client. Add another personal device first.")
+    require_confirm("REMOVE PERSONAL DEVICE")
+    apply_registry(home, updated, config)
+    folder = paths(home)["clients"]
+    (folder / f"{normalized}.txt").unlink(missing_ok=True)
+    (folder / f"{normalized}.png").unlink(missing_ok=True)
+    print(color(f"Client '{normalized}' removed and service restarted.", "green"))
+
+
+def list_clients(home: Path) -> None:
+    _, registry, _ = get_live_config(home)
+    print(color("PERSONAL DEVICES", "bold"))
+    for item in registry:
+        print(f" • {item['label']}  | created {item.get('created_at', 'unknown')}")
+    print(f"\nTotal: {len(registry)}")
+    print("Client UUIDs are intentionally not displayed.")
+
+
+def set_endpoint(home: Path, raw_host: str) -> None:
+    _, registry, state = get_live_config(home)
+    host = normalize_host(raw_host)
+    require_confirm("SET PUBLIC ENDPOINT")
+    state["host"] = host
+    write_json(paths(home)["state"], state, 0o600)
+    for client in registry:
+        path = save_client_profile(home, host, state["ws_path"], client)
+        print(f"Profile written: {path}")
+    print(color(f"Endpoint set to https://{host}/", "green"))
+    print("Run verify to test external WebSocket reachability.")
+
+
+def show_status(home: Path) -> None:
+    p = paths(home)
+    if not p["binary"].exists():
+        raise NexusError("NEXUS is not installed.")
+    state = load_state(home)
+    active = systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() or "unknown"
+    binary = run_readonly([str(p["binary"]), "version"]) or "version unknown"
+    clients = load_registry(home)
+    print(color("NEXUS STATUS", "bold"))
+    print(f"Service: {active}")
+    print(f"Xray: {binary}")
+    print(f"Version tag: {state.get('xray_version', 'unknown')}")
+    print(f"Listener: TCP {state.get('port', 'unknown')}")
+    print(f"Endpoint: {state.get('host') or 'not configured'}")
+    print(f"Personal devices: {len(clients)}")
+    print(f"Data directory: {home}")
+
+
+def verify_service(home: Path, full: bool = False, target: str = "example.com") -> None:
+    _, registry, state = get_live_config(home)
+    if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
+        raise NexusError("NEXUS service is not active.")
+    local_ok, local_msg = verify_local_ws(int(state["port"]), state["ws_path"])
+    print(f"Local WebSocket handshake: {'PASS' if local_ok else 'FAIL'} — {local_msg}")
+    if not local_ok:
+        raise NexusError("Local WebSocket endpoint did not complete an HTTP 101 upgrade.")
+    host = state.get("host")
+    if host:
+        public_ok, public_msg = verify_public_ws(host, state["ws_path"])
+        print(f"Public HTTPS/WebSocket handshake: {'PASS' if public_ok else 'FAIL'} — {public_msg}")
+        if not public_ok:
+            raise NexusError("Public WebSocket path did not complete an HTTP 101 upgrade.")
+    else:
+        print("Public HTTPS/WebSocket handshake: NOT TESTED — endpoint hostname is not configured.")
+    if full:
+        if not host:
+            raise NexusError("Full VLESS test requires a configured public hostname.")
+        if not registry:
+            raise NexusError("No client credentials are configured.")
+        ok, result = full_vless_probe(home, host, state["ws_path"], registry[0]["uuid"], target)
+        print(f"Full VLESS + outbound traffic test: {'PASS' if ok else 'FAIL'} — {result}")
+        if not ok:
+            raise NexusError("Full VLESS traffic test failed. Phone connectivity is not verified.")
+        print(color("Full VLESS tunnel passed from this machine. Test the exported profile on the phone too.", "green"))
+
+
+def update_xray(home: Path) -> None:
+    ensure_root()
+    ensure_systemd()
+    p = paths(home)
+    _, _, _ = get_live_config(home)
+    require_confirm("UPDATE XRAY CORE")
+    stage = Path(tempfile.mkdtemp(prefix="nexus-update-", dir="/tmp"))
+    try:
+        extracted, tag, digest = fetch_verified_xray(stage)
+        backup = backup_files(home)
+        old_binary = backup / "bin" / "xray"
+        candidate = stage / "xray.new"
+        shutil.copy2(extracted, candidate)
+        os.chmod(candidate, 0o755)
+        shutil.copy2(candidate, p["binary"])
+        os.chown(p["binary"], 0, grp.getgrnam("nexus").gr_gid)
+        try:
+            xray_test(p["binary"], p["config"])
+            systemctl("restart", SERVICE_NAME)
+            if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
+                raise NexusError("Updated service did not become active.")
+        except Exception:
+            if old_binary.exists():
+                shutil.copy2(old_binary, p["binary"])
+                os.chmod(p["binary"], 0o755)
+                systemctl("restart", SERVICE_NAME, check=False)
+            raise
+        state = load_state(home)
+        state["xray_version"] = tag
+        state["xray_sha256"] = digest
+        state["updated_at"] = datetime.now(timezone.utc).isoformat()
+        write_json(p["state"], state, 0o600)
+        print(color(f"Xray updated to {tag}. Backup: {backup}", "green"))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def restore_backup(home: Path, backup_arg: str) -> None:
+    ensure_root()
+    ensure_systemd()
+    p = paths(home)
+    backup = Path(backup_arg).expanduser().resolve()
+    backup_root = p["backups"].resolve()
+    if backup_root not in backup.parents or not backup.is_dir():
+        raise NexusError("Backup path must point to a directory inside NEXUS backups.")
+    manifest = load_json(backup / "manifest.json", None)
+    if not isinstance(manifest, dict):
+        raise NexusError("Backup manifest is missing or invalid.")
+    require_confirm("RESTORE NEXUS BACKUP")
+    current = backup_files(home)
+    try:
+        for relative, expected in manifest.items():
+            source = backup / relative
+            if not source.is_file() or sha256_bytes(source.read_bytes()) != expected:
+                raise NexusError(f"Backup integrity verification failed: {relative}")
+            target = SERVICE_FILE if relative == "system/nexus-xray.service" else home / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        systemctl("daemon-reload")
+        xray_test(p["binary"], p["config"])
+        systemctl("restart", SERVICE_NAME)
+        if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
+            raise NexusError("Restored service did not become active.")
+        print(color(f"Backup restored. Pre-restore snapshot: {current}", "green"))
+    except Exception:
+        print(color(f"Restore failed. Pre-restore files are preserved at: {current}", "red"))
+        raise
+
+
+def uninstall(home: Path, purge: bool, unpublish: bool) -> None:
+    ensure_root()
+    ensure_systemd()
+    p = paths(home)
+    state = load_state(home)
+    print("NEXUS will be stopped and disabled. Configuration and backups will be kept by default.")
+    if purge:
+        print(color("PURGE selected: the NEXUS data directory will be permanently deleted after backup.", "red"))
+    if unpublish:
+        print("The InstaBox published port will also be unpublished.")
+    require_confirm("UNINSTALL NEXUS")
+    backup = backup_files(home)
+    systemctl("disable", "--now", SERVICE_NAME, check=False)
+    SERVICE_FILE.unlink(missing_ok=True)
+    systemctl("daemon-reload")
+    systemctl("reset-failed", SERVICE_NAME, check=False)
+    if unpublish and state.get("platform") == "instabox" and state.get("port"):
+        run_command(["instabox-port", "unpublish", str(state["port"])], timeout=30, check=False)
+    if purge:
+        shutil.rmtree(home)
+    else:
+        p["binary"].unlink(missing_ok=True)
+        p["config"].unlink(missing_ok=True)
+        p["registry"].unlink(missing_ok=True)
+        state["uninstalled_at"] = datetime.now(timezone.utc).isoformat()
+        write_json(p["state"], state, 0o600)
+    print(color(f"NEXUS removed. Backup retained at: {backup}", "green"))
+
+
+def print_plan(plan: list[str]) -> None:
+    print(color("DEPLOYMENT PLAN — DRY RUN ONLY", "bold"))
+    for i, item in enumerate(plan, 1):
+        print(f" [{i:02d}] {item}")
+    print("\nNo files, services, packages or firewall rules are changed by dry-run.")
+
+
+def save_json_report(report: HostReport, path: str) -> None:
     target = Path(path).expanduser()
     payload = json.dumps(asdict(report), indent=2, ensure_ascii=False) + "\n"
-    # Exclusive creation prevents accidentally overwriting an existing report.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    fd = os.open(target, flags, 0o600)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(payload)
     except Exception:
-        try:
-            target.unlink()
-        except OSError:
-            pass
+        target.unlink(missing_ok=True)
         raise
     print(f"Report saved to: {target}")
 
 
-def interactive(platform_hint: str) -> None:
-    banner()
-    while True:
-        print("  [1] Full read-only host preflight")
-        print("  [2] Protocol compatibility matrix")
-        print("  [3] Deployment dry-run planner")
-        print("  [4] Exit")
-        choice = input("\nSelect an option: ").strip()
-        if choice == "4":
-            return
-        if choice not in {"1", "2", "3"}:
-            print(color("Invalid selection.", "yellow"))
-            continue
-        report = collect_report()
-        if choice == "1":
-            render_report(report)
-        elif choice == "2":
-            render_report(report)
-            print_matrix(report, platform_hint)
-        else:
-            panel = choose_panel()
-            print_plan(make_plan(report, panel, platform_hint))
+def panel_list() -> None:
+    rows = [
+        ("NEXUS-managed Xray", "FULL SUPPORT", "InstaBox HTTPS + WebSocket; personal authenticated use"),
+        ("Hiddify Manager", "EXTERNAL / DEDICATED HOST", "Requires supported Ubuntu and exclusive ports 80/443"),
+        ("3X-UI", "EXTERNAL / PERSONAL USE", "Upstream says personal use only; not suitable as a production panel"),
+        ("Remnawave", "EXTERNAL / MULTI-COMPONENT", "Separate panel/node architecture; Docker required"),
+        ("Marzban", "EXTERNAL / XRAY PANEL", "Xray management panel; validate current requirements"),
+        ("S-UI", "EXTERNAL / SING-BOX PANEL", "Validate current sing-box version and host requirements"),
+        ("WireGuard / AmneziaWG", "NOT ON HTTP PORTS", "Requires public UDP ingress; not established by InstaBox web ports"),
+    ]
+    print(color("PANEL / ENGINE SELECTION MATRIX", "bold"))
+    for name, status, note in rows:
+        print(f"\n{name}\n  {status}\n  {note}")
 
 
-def choose_panel() -> str:
-    options = {"1": "3x-ui", "2": "hiddify", "3": "marzban",
-               "4": "remnawave", "5": "s-ui", "6": "none"}
-    print("\nPanel selection:")
-    for key, value in options.items():
-        print(f"  [{key}] {value}")
-    return options.get(input("Choose: ").strip(), "none")
-
-
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="NEXUS — safety-first VPN/proxy host preflight and planner"
+        description="NEXUS — safe VPN/proxy diagnostics and personal Xray service manager"
     )
-    parser.add_argument("--report", action="store_true", help="Print read-only host report")
-    parser.add_argument("--matrix", action="store_true", help="Print conservative protocol matrix")
-    parser.add_argument("--dry-run", action="store_true", help="Print deployment plan only")
-    parser.add_argument("--panel", choices=("3x-ui", "hiddify", "marzban", "remnawave", "s-ui", "none"), default="none")
-    parser.add_argument("--platform", choices=("unknown", "instabox", "https-only", "web-only"), default="unknown")
-    parser.add_argument("--json", metavar="PATH", help="Save read-only report as JSON (mode 0600)")
-    args = parser.parse_args()
-    selected = sum((args.report, args.matrix, args.dry_run, bool(args.json)))
-    if selected > 1:
-        parser.error("Choose only one action among --report, --matrix, --dry-run and --json.")
-    if selected:
+    parser.add_argument("--version", action="version", version=f"NEXUS {VERSION}")
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("report", help="Read-only host diagnostics")
+    matrix = sub.add_parser("matrix", help="Protocol compatibility matrix")
+    matrix.add_argument("--platform", choices=("unknown", "instabox", "https-only", "web-only"), default="unknown")
+
+    plan = sub.add_parser("dry-run", help="Show the installation plan without changing the host")
+    plan.add_argument("--platform", choices=("unknown", "instabox"), default="instabox")
+    plan.add_argument("--port", type=int, default=18080)
+    plan.add_argument("--host")
+    plan.add_argument("--publish", action="store_true")
+    plan.add_argument("--data-dir")
+
+    install = sub.add_parser("install", help="Install NEXUS-managed VLESS/WebSocket service")
+    install.add_argument("--platform", choices=("instabox", "linux"), default="instabox")
+    install.add_argument("--port", type=int, default=18080)
+    install.add_argument("--host", help="Existing public HTTPS hostname; omit when using --publish")
+    install.add_argument("--publish", action="store_true", help="Publish this port using instabox-port")
+    install.add_argument("--label", default="amir-phone")
+    install.add_argument("--data-dir")
+
+    status = sub.add_parser("status", help="Show service, version and endpoint")
+    status.add_argument("--data-dir")
+    verify = sub.add_parser("verify", help="Verify local and public WebSocket connectivity")
+    verify.add_argument("--full", action="store_true", help="Also run a real Xray client traffic test")
+    verify.add_argument("--target", default="example.com")
+    verify.add_argument("--data-dir")
+
+    add = sub.add_parser("add-client", help="Add a profile for another personal device you own")
+    add.add_argument("--label", required=True)
+    add.add_argument("--data-dir")
+    remove = sub.add_parser("remove-client", help="Revoke a personal device profile")
+    remove.add_argument("--label", required=True)
+    remove.add_argument("--data-dir")
+    clients = sub.add_parser("list-clients", help="List personal device labels without exposing UUIDs")
+    clients.add_argument("--data-dir")
+    endpoint = sub.add_parser("set-endpoint", help="Set hostname for an already-published HTTPS port")
+    endpoint.add_argument("host")
+    endpoint.add_argument("--data-dir")
+
+    backup = sub.add_parser("backup", help="Create a verified local backup")
+    backup.add_argument("--data-dir")
+    restore = sub.add_parser("restore", help="Restore a backup created by NEXUS")
+    restore.add_argument("--backup", required=True)
+    restore.add_argument("--data-dir")
+    update = sub.add_parser("update", help="Update Xray from its official stable release with SHA256 verification")
+    update.add_argument("--data-dir")
+    remove_all = sub.add_parser("uninstall", help="Stop and remove NEXUS; keep data unless --purge-data is used")
+    remove_all.add_argument("--purge-data", action="store_true")
+    remove_all.add_argument("--unpublish", action="store_true")
+    remove_all.add_argument("--data-dir")
+    sub.add_parser("panel-list", help="Show supported and external panel choices")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    home = Path(args.data_dir).expanduser().resolve() if getattr(args, "data_dir", None) else default_data_dir(getattr(args, "platform", "unknown"))
+    if args.command is None:
+        banner()
+        print("  [1] Host preflight")
+        print("  [2] Protocol matrix (InstaBox)")
+        print("  [3] Dry-run install plan")
+        print("  [4] Panel/engine selection matrix")
+        print("  [5] Exit")
+        choice = input("\nSelect an option: ").strip()
+        if choice == "1":
+            render_report(collect_report())
+        elif choice == "2":
+            report = collect_report()
+            render_report(report)
+            print_matrix(report, "instabox")
+        elif choice == "3":
+            print_plan(install_plan("instabox", 18080, None, True, home))
+        elif choice == "4":
+            panel_list()
+        elif choice != "5":
+            print(color("Invalid selection.", "yellow"))
+        return 0
+
+    if args.command == "report":
+        banner()
+        render_report(collect_report())
+    elif args.command == "matrix":
         banner()
         report = collect_report()
-        if args.report:
-            render_report(report)
-        elif args.matrix:
-            render_report(report)
-            print_matrix(report, args.platform)
-        elif args.dry_run:
-            print_plan(make_plan(report, args.panel, args.platform))
-        else:
-            save_json(report, args.json)
+        render_report(report)
+        print_matrix(report, args.platform)
+    elif args.command == "dry-run":
+        if not 1024 <= args.port <= 65535:
+            raise NexusError("Port must be between 1024 and 65535.")
+        banner()
+        print_plan(install_plan(args.platform, args.port, args.host, args.publish, home))
+    elif args.command == "install":
+        install_xray(args)
+    elif args.command == "status":
+        show_status(home)
+    elif args.command == "verify":
+        verify_service(home, args.full, args.target)
+    elif args.command == "add-client":
+        add_client(home, args.label)
+    elif args.command == "remove-client":
+        remove_client(home, args.label)
+    elif args.command == "list-clients":
+        list_clients(home)
+    elif args.command == "set-endpoint":
+        set_endpoint(home, args.host)
+    elif args.command == "backup":
+        ensure_root()
+        print(backup_files(home))
+    elif args.command == "restore":
+        restore_backup(home, args.backup)
+    elif args.command == "update":
+        update_xray(home)
+    elif args.command == "uninstall":
+        uninstall(home, args.purge_data, args.unpublish)
+    elif args.command == "panel-list":
+        panel_list()
     else:
-        interactive(args.platform)
+        parser.error("Unknown command.")
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except (NexusError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(color(f"ERROR: {exc}", "red"), file=sys.stderr)
+        raise SystemExit(1)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)
         raise SystemExit(130)
