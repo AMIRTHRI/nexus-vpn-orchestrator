@@ -707,27 +707,39 @@ def verify_public_ws(host: str, ws_path: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def recv_exact(sock: socket.socket, size: int) -> bytes:
+    """Receive exactly size bytes or fail on a prematurely closed stream."""
+    chunks = bytearray()
+    while len(chunks) < size:
+        chunk = sock.recv(size - len(chunks))
+        if not chunk:
+            raise NexusError("SOCKS5 peer closed the connection mid-response.")
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
 def socks5_connect(sock: socket.socket, host: str, port: int) -> None:
     sock.sendall(b"\x05\x01\x00")
-    if sock.recv(2) != b"\x05\x00":
+    if recv_exact(sock, 2) != b"\x05\x00":
         raise NexusError("Local Xray client did not accept SOCKS5 no-auth negotiation.")
     host_bytes = host.encode("idna")
     if len(host_bytes) > 255:
         raise NexusError("Probe target hostname is too long.")
     sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host_bytes)]) + host_bytes + port.to_bytes(2, "big"))
-    header = sock.recv(4)
-    if len(header) != 4 or header[1] != 0:
-        code = header[1] if len(header) > 1 else "unknown"
-        raise NexusError(f"Xray outbound connection failed (SOCKS status {code}).")
+    header = recv_exact(sock, 4)
+    if header[1] != 0:
+        raise NexusError(f"Xray outbound connection failed (SOCKS status {header[1]}).")
     atyp = header[3]
     if atyp == 1:
-        sock.recv(4)
+        recv_exact(sock, 4)
     elif atyp == 3:
-        length = sock.recv(1)[0]
-        sock.recv(length)
+        length = recv_exact(sock, 1)[0]
+        recv_exact(sock, length)
     elif atyp == 4:
-        sock.recv(16)
-    sock.recv(2)
+        recv_exact(sock, 16)
+    else:
+        raise NexusError(f"Unexpected SOCKS5 address type: {atyp}")
+    recv_exact(sock, 2)
 
 
 def full_vless_probe(home: Path, host: str, ws_path: str, client_uuid: str,
@@ -1268,6 +1280,9 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--data-dir")
 
     status = sub.add_parser("status", help="Show service, version and endpoint")
+    logs = sub.add_parser("logs", help="Show recent NEXUS service logs")
+    logs.add_argument("--lines", type=int, default=100)
+    logs.add_argument("--data-dir")
     status.add_argument("--data-dir")
     verify = sub.add_parser("verify", help="Verify local and public WebSocket connectivity")
     verify.add_argument("--full", action="store_true", help="Also run a real Xray client traffic test")
@@ -1344,6 +1359,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         install_xray(args)
     elif args.command == "status":
         show_status(home)
+    elif args.command == "logs":
+        if not 1 <= args.lines <= 2000:
+            raise NexusError("Log line count must be between 1 and 2000.")
+        ensure_systemd()
+        result = run_command(["journalctl", "-u", SERVICE_NAME, "-n", str(args.lines), "--no-pager"], check=False)
+        if result.returncode != 0:
+            raise NexusError("Could not read the system journal for the NEXUS service.")
+        print(result.stdout)
     elif args.command == "verify":
         verify_service(home, args.full, args.target)
     elif args.command == "add-client":
