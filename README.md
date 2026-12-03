@@ -95,6 +95,15 @@ NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط 
 
     /data/nexus/clients/
 
+### انتقال کانفیگ به گوشی
+
+از ترمینال کامپیوتر خودت که با CLI رسمی InstaBox وارد حساب شده‌ای، فایل را از ماشین دریافت کن. به‌جای MACHINE نام ماشین خودت را قرار بده:
+
+    instabox cp MACHINE:/data/nexus/clients/amir-phone.png .
+    instabox cp MACHINE:/data/nexus/clients/amir-phone.txt .
+
+فایل PNG را باز کن و QR را در برنامه کلاینت اندروید اسکن کن؛ یا فایل TXT را باز کن و لینک VLESS را در کلاینتی که از VLESS + WebSocket + TLS پشتیبانی می‌کند وارد کن. اگر QR تولید نشده، نسخه TXT همچنان در دسترس است.
+
 لینک VLESS را فقط در برنامه کلاینت دستگاه شخصی خودت وارد کن. UUID هر دستگاه نقش اعتبارنامه آن را دارد؛ آن را در issue عمومی، گروه یا مخزن منتشر نکن.
 
 ### بازیابی و حذف
@@ -119,7 +128,7 @@ NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط 
 
 بدون وابستگی اضافه، NEXUS لینک متنی را تولید می‌کند. برای تولید QR می‌توانی یکی از این دو را نصب کنی:
 
-    sudo apt-get install qrencode
+    sudo apt-get update && sudo apt-get install -y qrencode
 
 یا:
 
