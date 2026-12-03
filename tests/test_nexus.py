@@ -149,7 +149,7 @@ class ReleaseAndSafetyTests(unittest.TestCase):
         parser = nexus.build_parser()
         for command in ("install", "status", "logs", "verify", "add-client",
                         "remove-client", "list-clients", "backup", "restore",
-                        "update", "uninstall", "panel-list"):
+                        "update", "uninstall", "tune", "panel-list"):
             with self.subTest(command=command):
                 extra = ["--label", "tablet"] if command in {"add-client", "remove-client"} else []
                 if command == "restore":
@@ -200,6 +200,25 @@ class SocketTests(unittest.TestCase):
                 nexus.recv_exact(receiver, 1)
         finally:
             receiver.close()
+
+
+class TcpTuningTests(unittest.TestCase):
+    def test_detects_bbr_from_kernel_available_list(self):
+        values = {
+            "net.ipv4.tcp_available_congestion_control": "reno cubic bbr",
+            "net.ipv4.tcp_congestion_control": "cubic",
+            "net.core.default_qdisc": "fq_codel",
+        }
+        with patch.object(nexus, "get_sysctl_value", side_effect=lambda key: values.get(key)):
+            report = nexus.tuning_report()
+        self.assertEqual(report["bbr_available"], "yes")
+        self.assertEqual(report["current_congestion_control"], "cubic")
+        self.assertEqual(report["default_qdisc"], "fq_codel")
+
+    def test_unknown_kernel_support_is_not_claimed(self):
+        with patch.object(nexus, "get_sysctl_value", return_value=None):
+            report = nexus.tuning_report()
+        self.assertEqual(report["bbr_available"], "unknown")
 
 
 class FileSafetyTests(unittest.TestCase):
