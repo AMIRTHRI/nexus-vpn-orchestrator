@@ -1032,8 +1032,14 @@ def add_client(home: Path, label: str) -> None:
               "created_at": datetime.now(timezone.utc).isoformat()}
     apply_registry(home, registry + [client], config)
     if state.get("host"):
-        profile = save_client_profile(home, state["host"], state["ws_path"], client)
-        print(f"Profile saved with private file permissions: {profile}")
+        try:
+            profile = save_client_profile(home, state["host"], state["ws_path"], client)
+            print(f"Profile saved with private file permissions: {profile}")
+        except Exception:
+            # Do not leave a device credential active when its profile could not be exported.
+            rollback_config, _, _ = get_live_config(home)
+            apply_registry(home, registry, rollback_config)
+            raise
     print(color(f"Client '{normalized}' added.", "green"))
     print("The profile contains a private UUID. Import it only on your own device.")
 
@@ -1065,13 +1071,26 @@ def list_clients(home: Path) -> None:
 
 def set_endpoint(home: Path, raw_host: str) -> None:
     _, registry, state = get_live_config(home)
+    previous_state = dict(state)
     host = normalize_host(raw_host)
     require_confirm("SET PUBLIC ENDPOINT")
     state["host"] = host
     write_json(paths(home)["state"], state, 0o600)
-    for client in registry:
-        path = save_client_profile(home, host, state["ws_path"], client)
-        print(f"Profile written: {path}")
+    try:
+        for client in registry:
+            path = save_client_profile(home, host, state["ws_path"], client)
+            print(f"Profile written: {path}")
+    except Exception:
+        write_json(paths(home)["state"], previous_state, 0o600)
+        folder = paths(home)["clients"]
+        if previous_state.get("host"):
+            for client in registry:
+                save_client_profile(home, previous_state["host"], previous_state["ws_path"], client)
+        else:
+            for client in registry:
+                (folder / f"{client['label']}.txt").unlink(missing_ok=True)
+                (folder / f"{client['label']}.png").unlink(missing_ok=True)
+        raise
     print(color(f"Endpoint set to https://{host}/", "green"))
     print("Run verify to test external WebSocket reachability.")
 
