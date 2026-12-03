@@ -90,6 +90,7 @@ NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط 
     sudo python3 nexus.py remove-client --label amir-tablet
     sudo python3 nexus.py backup
     sudo python3 nexus.py update
+    sudo python3 nexus.py tune --platform instabox
 
 پروفایل هر دستگاه در مسیر زیر با دسترسی محدود ذخیره می‌شود:
 
@@ -105,6 +106,16 @@ NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط 
 فایل PNG را باز کن و QR را در برنامه کلاینت اندروید اسکن کن؛ یا فایل TXT را باز کن و لینک VLESS را در کلاینتی که از VLESS + WebSocket + TLS پشتیبانی می‌کند وارد کن. اگر QR تولید نشده، نسخه TXT همچنان در دسترس است.
 
 لینک VLESS را فقط در برنامه کلاینت دستگاه شخصی خودت وارد کن. UUID هر دستگاه نقش اعتبارنامه آن را دارد؛ آن را در issue عمومی، گروه یا مخزن منتشر نکن.
+
+### TCP tuning (optional)
+
+NEXUS می‌تواند پشتیبانی کرنل از BBR را بررسی کند. روی یک Linux VPS معمولی که مدیریت تنظیمات کرنل آن در اختیار توست، پروفایل اختیاری BBR + fq پس از تأیید صریح اعمال می‌شود و مقدارهای قبلی برای بازگردانی ذخیره می‌شوند:
+
+    sudo python3 nexus.py tune --platform linux
+    sudo python3 nexus.py tune --apply --platform linux
+    sudo python3 nexus.py tune --revert --platform linux
+
+**روی InstaBox این پروفایل را اعمال نکن.** فقط دستور بررسی را با --platform instabox اجرا کن. BBR یک انتخاب برای کنترل ازدحام TCP است، نه تضمین افزایش سرعت؛ محدودیت پهنای‌باند، خروجی شبکه یا زمان اجرای پلن را دور نمی‌زند. قبل و بعد از هر تغییر، latency و throughput را اندازه بگیر.
 
 ### بازیابی و حذف
 
