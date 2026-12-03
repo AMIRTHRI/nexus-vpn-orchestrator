@@ -1233,6 +1233,8 @@ def restore_backup(home: Path, backup_arg: str) -> None:
     current_manifest = load_json(current / "manifest.json", {})
     backup_has_tuning = tuning_entries.issubset(set(manifest))
     current_has_tuning = tuning_entries.issubset(set(current_manifest))
+    if bool(tuning_entries.intersection(current_manifest)) and not current_has_tuning:
+        raise NexusError("Current TCP tuning files are incomplete; refusing automatic restore until manually reviewed.")
     try:
         if current_has_tuning and not backup_has_tuning:
             # Restore the pre-NEXUS kernel values before removing the managed sysctl profile.
