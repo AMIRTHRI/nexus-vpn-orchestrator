@@ -150,7 +150,10 @@ class ReleaseAndSafetyTests(unittest.TestCase):
                         "remove-client", "list-clients", "backup", "restore",
                         "update", "uninstall", "panel-list"):
             with self.subTest(command=command):
-                args = parser.parse_args([command] + (["--label", "tablet"] if command == "add-client" else []))
+                extra = ["--label", "tablet"] if command in {"add-client", "remove-client"} else []
+                if command == "restore":
+                    extra = ["--backup", "/tmp/nexus-backup"]
+                args = parser.parse_args([command] + extra)
                 self.assertEqual(args.command, command)
 
 
