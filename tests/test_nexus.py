@@ -65,6 +65,7 @@ class CompatibilityTests(unittest.TestCase):
         rows = {row["option"]: row for row in matrix}
         self.assertIn("UDP", rows["Standard WireGuard"]["status"])
         self.assertIn("UDP", rows["Hysteria2 / TUIC"]["status"])
+        self.assertIn("UDP", rows["AmneziaWG"]["status"])
         self.assertIn("WebSocket", rows["VLESS / Xray over WebSocket + HTTPS"]["option"])
 
     def test_tun_mode_requires_device_and_capability(self):
@@ -155,6 +156,24 @@ class ReleaseAndSafetyTests(unittest.TestCase):
                     extra = ["--backup", "/tmp/nexus-backup"]
                 args = parser.parse_args([command] + extra)
                 self.assertEqual(args.command, command)
+
+
+class LocalPortTests(unittest.TestCase):
+    def test_detects_ipv6_tcp_listener(self):
+        tcp4 = "  sl local_address rem_address st\n"
+        tcp6 = "  sl local_address rem_address st\n   0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A"
+        def fake_read(path):
+            if path == "/proc/net/tcp":
+                return tcp4
+            if path == "/proc/net/tcp6":
+                return tcp6
+            return None
+        with patch.object(nexus, "read_file", side_effect=fake_read):
+            self.assertEqual(nexus.local_port_state(8080, "tcp"), "LISTEN")
+
+    def test_unknown_if_proc_socket_tables_are_unavailable(self):
+        with patch.object(nexus, "read_file", return_value=None):
+            self.assertEqual(nexus.local_port_state(8080, "tcp"), "unknown")
 
 
 class SocketTests(unittest.TestCase):
