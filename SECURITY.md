@@ -26,6 +26,7 @@ Use GitHub's private vulnerability reporting if enabled for this repository. Oth
 - Backups carry SHA256 manifests; restore checks the manifest and only restores an allow-listed set of files.
 - No shell=True, opaque remote shell pipeline, firewall-rule editing, or UDP exposure is used.
 - Public network reachability and actual client traffic are tested separately.
+- Optional BBR/fq tuning is disabled in InstaBox mode, requires explicit Linux-host selection, stores previous kernel values, and can be reverted.
 
 ## Important limitations
 
