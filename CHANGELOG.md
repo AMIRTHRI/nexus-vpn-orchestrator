@@ -11,6 +11,7 @@
 - Added rollback for failed install, device changes, update and restore.
 - Added journal-based service log viewing.
 - Added endpoint hostname validation and safer SOCKS5 response parsing.
+- Added optional BBR + fq TCP tuning for explicitly selected conventional Linux hosts, with saved prior values and rollback; InstaBox mode remains read-only.
 - Added InstaBox-specific operational and deployment documentation.
 - WireGuard and UDP-based transports remain uninstalled because the documented InstaBox Public Port does not establish public UDP ingress.
 
