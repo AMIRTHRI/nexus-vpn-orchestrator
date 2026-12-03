@@ -506,11 +506,25 @@ def validate_label(label: str) -> str:
 
 
 def normalize_host(raw: str) -> str:
-    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
-    if parsed.scheme != "https" or not parsed.hostname or parsed.path not in {"", "/"}:
-        raise NexusError("Endpoint must be an HTTPS hostname or URL without a path.")
+    try:
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+        port = parsed.port
+    except ValueError as exc:
+        raise NexusError("Invalid HTTPS endpoint URL.") from exc
+    if (
+        parsed.scheme != "https" or not parsed.hostname or parsed.path not in {"", "/"}
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
+        or port not in {None, 443}
+    ):
+        raise NexusError("Endpoint must be an HTTPS hostname on port 443, without credentials or a path.")
     host = parsed.hostname.lower().rstrip(".")
-    if not re.fullmatch(r"[A-Za-z0-9.-]+", host) or ".." in host:
+    labels = host.split(".")
+    if (
+        not re.fullmatch(r"[A-Za-z0-9.-]+", host) or ".." in host
+        or any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
+               for label in labels)
+        or len(host) > 253
+    ):
         raise NexusError("Invalid public endpoint hostname.")
     return host
 
@@ -858,6 +872,8 @@ def install_xray(args: argparse.Namespace) -> None:
     if p["binary"].exists() or SERVICE_FILE.exists() or p["config"].exists():
         raise NexusError("A NEXUS/Xray installation already exists. Use status, backup or update.")
     host = normalize_host(args.host) if args.host else None
+    if args.host and args.publish:
+        raise NexusError("Use either --host for an existing port or --publish to create a new one, not both.")
     plan = install_plan(args.platform, port, host, args.publish, home)
     banner()
     print(color("INSTALLATION PLAN", "bold"))
