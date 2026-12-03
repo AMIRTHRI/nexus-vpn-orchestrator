@@ -1,15 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "nexus-vpn-orchestrator"
-version = "0.1.0"
+version = "0.2.0"
 description = "Capability-aware, safety-first VPN/proxy host diagnostics and deployment planning"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "UNLICENSED - license selection pending" }
+license = { text = "All rights reserved; no open-source license selected yet" }
 authors = [{ name = "AMIR TAHERI" }]
 dependencies = []
 
 [project.scripts]
 nexus-vpn = "nexus:main"
+
+[tool.setuptools]
+py-modules = ["nexus"]
 
 [tool.ruff]
 line-length = 100
