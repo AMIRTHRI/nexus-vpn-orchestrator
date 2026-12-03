@@ -1428,6 +1428,8 @@ def manage_tcp_tuning(platform_hint: str, apply: bool, revert: bool, home: Path)
     for key, value in values.items():
         print(f"  {key.replace('_', ' '):<32} {value}")
     if revert:
+        if platform_hint != "linux":
+            raise NexusError("For safety, TCP tuning rollback requires explicit --platform linux.")
         ensure_root()
         revert_tcp_tuning(home)
         return
