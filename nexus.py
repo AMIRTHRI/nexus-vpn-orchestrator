@@ -1210,8 +1210,10 @@ def restore_backup(home: Path, backup_arg: str) -> None:
     if not isinstance(manifest, dict):
         raise NexusError("Backup manifest is missing or invalid.")
     allowed = {"bin/xray", "conf/config.json", "conf/clients.json", "conf/state.json",
-               "system/nexus-xray.service"}
-    required = set(allowed)
+               "conf/tuning.json", "system/nexus-xray.service",
+               "system/99-nexus-tcp-tuning.conf"}
+    required = {"bin/xray", "conf/config.json", "conf/clients.json", "conf/state.json",
+                "system/nexus-xray.service"}
     if not required.issubset(set(manifest)):
         raise NexusError("Backup is incomplete; it does not contain every required NEXUS service file.")
     for relative, expected in manifest.items():
@@ -1229,7 +1231,12 @@ def restore_backup(home: Path, backup_arg: str) -> None:
     try:
         for relative, expected in manifest.items():
             source = backup / relative
-            target = SERVICE_FILE if relative == "system/nexus-xray.service" else home / relative
+            if relative == "system/nexus-xray.service":
+                target = SERVICE_FILE
+            elif relative == "system/99-nexus-tcp-tuning.conf":
+                target = SYSCTL_FILE
+            else:
+                target = home / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
 
@@ -1238,11 +1245,16 @@ def restore_backup(home: Path, backup_arg: str) -> None:
         os.chmod(p["binary"], 0o755)
         os.chown(p["config"], 0, gid)
         os.chmod(p["config"], 0o640)
-        for private_file in (p["registry"], p["state"]):
-            os.chown(private_file, 0, 0)
-            os.chmod(private_file, 0o600)
+        for private_file in (p["registry"], p["state"], p["tuning_state"]):
+            if private_file.exists():
+                os.chown(private_file, 0, 0)
+                os.chmod(private_file, 0o600)
         os.chown(SERVICE_FILE, 0, 0)
         os.chmod(SERVICE_FILE, 0o644)
+        if SYSCTL_FILE.exists():
+            os.chown(SYSCTL_FILE, 0, 0)
+            os.chmod(SYSCTL_FILE, 0o644)
+            run_command(["sysctl", "-p", str(SYSCTL_FILE)])
 
         systemctl("daemon-reload")
         xray_test(p["binary"], p["config"])
@@ -1257,8 +1269,23 @@ def restore_backup(home: Path, backup_arg: str) -> None:
     except Exception:
         print(color(f"Restore failed. Attempting rollback from pre-restore snapshot: {current}", "red"))
         try:
+            newly_restored_tuning = load_json(p["tuning_state"], None)
+            if "conf/tuning.json" not in current_manifest and isinstance(newly_restored_tuning, dict):
+                run_command([
+                    "sysctl", "-w",
+                    f"net.core.default_qdisc={newly_restored_tuning.get('previous_default_qdisc', 'fq')}"
+                ], check=False)
+                run_command([
+                    "sysctl", "-w",
+                    f"net.ipv4.tcp_congestion_control={newly_restored_tuning.get('previous_congestion_control', 'cubic')}"
+                ], check=False)
             for relative in allowed:
-                target = SERVICE_FILE if relative == "system/nexus-xray.service" else home / relative
+                if relative == "system/nexus-xray.service":
+                    target = SERVICE_FILE
+                elif relative == "system/99-nexus-tcp-tuning.conf":
+                    target = SYSCTL_FILE
+                else:
+                    target = home / relative
                 if relative in current_manifest:
                     source = current / relative
                     if source.is_file() and sha256_bytes(source.read_bytes()) == current_manifest[relative]:
@@ -1266,6 +1293,8 @@ def restore_backup(home: Path, backup_arg: str) -> None:
                         shutil.copy2(source, target)
                 else:
                     target.unlink(missing_ok=True)
+            if SYSCTL_FILE.exists():
+                run_command(["sysctl", "-p", str(SYSCTL_FILE)], check=False)
             systemctl("daemon-reload", check=False)
             if p["binary"].exists() and p["config"].exists() and SERVICE_FILE.exists():
                 xray_test(p["binary"], p["config"])
@@ -1289,6 +1318,9 @@ def uninstall(home: Path, purge: bool, unpublish: bool) -> None:
         print("The InstaBox published port will also be unpublished.")
     require_confirm("UNINSTALL NEXUS")
     backup = backup_files(home)
+    if p["tuning_state"].exists():
+        # The uninstall confirmation covers restoring the previous host tuning.
+        revert_tcp_tuning(home, require_user_confirmation=False)
     if purge:
         retained_backup = home.parent / f"{home.name}-pre-purge-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
         shutil.copytree(backup, retained_backup)
@@ -1348,7 +1380,7 @@ def tuning_report() -> dict[str, str]:
     }
 
 
-def revert_tcp_tuning(home: Path) -> None:
+def revert_tcp_tuning(home: Path, require_user_confirmation: bool = True) -> None:
     p = paths(home)
     snapshot = load_json(p["tuning_state"], None)
     if not isinstance(snapshot, dict):
@@ -1361,7 +1393,8 @@ def revert_tcp_tuning(home: Path) -> None:
     previous_qdisc = snapshot.get("previous_default_qdisc")
     if not previous_cc or not previous_qdisc:
         raise NexusError("Saved TCP tuning snapshot is incomplete.")
-    require_confirm("RESTORE PREVIOUS TCP SETTINGS")
+    if require_user_confirmation:
+        require_confirm("RESTORE PREVIOUS TCP SETTINGS")
     first = run_command(["sysctl", "-w", f"net.core.default_qdisc={previous_qdisc}"], check=False)
     second = run_command(["sysctl", "-w", f"net.ipv4.tcp_congestion_control={previous_cc}"], check=False)
     if first.returncode != 0 or second.returncode != 0:
@@ -1390,8 +1423,8 @@ def manage_tcp_tuning(platform_hint: str, apply: bool, revert: bool, home: Path)
         print("BBR can help some high-latency TCP paths; it does not bypass plan bandwidth or egress limits.")
         print("fq is a queuing discipline default for newly-created qdiscs; existing interfaces may need separate review.")
         return
-    if platform_hint == "instabox":
-        raise NexusError("Kernel TCP tuning is intentionally read-only in InstaBox mode.")
+    if platform_hint != "linux":
+        raise NexusError("For safety, BBR/fq apply requires explicit --platform linux. InstaBox mode is read-only.")
     ensure_root()
     if values["bbr_available"] != "yes":
         raise NexusError("BBR is not listed in the kernel's available congestion controls.")
