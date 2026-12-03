@@ -1214,6 +1214,9 @@ def restore_backup(home: Path, backup_arg: str) -> None:
                "system/99-nexus-tcp-tuning.conf"}
     required = {"bin/xray", "conf/config.json", "conf/clients.json", "conf/state.json",
                 "system/nexus-xray.service"}
+    tuning_entries = {"conf/tuning.json", "system/99-nexus-tcp-tuning.conf"}
+    if bool(tuning_entries.intersection(manifest)) and not tuning_entries.issubset(set(manifest)):
+        raise NexusError("Backup contains an incomplete TCP tuning profile.")
     if not required.issubset(set(manifest)):
         raise NexusError("Backup is incomplete; it does not contain every required NEXUS service file.")
     for relative, expected in manifest.items():
@@ -1228,7 +1231,16 @@ def restore_backup(home: Path, backup_arg: str) -> None:
     ensure_dirs(p, uid, gid)
     current = backup_files(home)
     current_manifest = load_json(current / "manifest.json", {})
+    backup_has_tuning = tuning_entries.issubset(set(manifest))
+    current_has_tuning = tuning_entries.issubset(set(current_manifest))
     try:
+        if current_has_tuning and not backup_has_tuning:
+            # Restore the pre-NEXUS kernel values before removing the managed sysctl profile.
+            revert_tcp_tuning(home, require_user_confirmation=False)
+        for relative in tuning_entries:
+            if relative not in manifest:
+                target = SYSCTL_FILE if relative.startswith("system/") else p["tuning_state"]
+                target.unlink(missing_ok=True)
         for relative, expected in manifest.items():
             source = backup / relative
             if relative == "system/nexus-xray.service":
