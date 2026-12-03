@@ -44,7 +44,12 @@ The VLESS link is written under:
 
     /data/nexus/clients/amir-phone.txt
 
-If QR support is installed, a PNG is written beside it. Import the VLESS link or scan the QR code in a compatible Android client such as a VLESS/Xray-compatible client. Treat the URI as a password: it contains a UUID that authenticates the device.
+If QR support is installed, a PNG is written beside it. From the authenticated InstaBox management CLI on your own computer, download the files (replace MACHINE with your actual machine name):
+
+    instabox cp MACHINE:/data/nexus/clients/amir-phone.png .
+    instabox cp MACHINE:/data/nexus/clients/amir-phone.txt .
+
+Open the PNG on your computer and scan it with a compatible Android VLESS/Xray client, or import the text URI. If QR generation is not installed, the TXT file is still available. Treat the URI as a password: it contains a UUID that authenticates the device.
 
 The port's HTTPS URL is public, but a client without a valid VLESS UUID cannot authenticate to the proxy.
 
