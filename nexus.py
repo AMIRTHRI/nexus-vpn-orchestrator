@@ -525,8 +525,9 @@ def make_vless_uri(host: str, path: str, client_uuid: str, label: str) -> str:
 
 def xray_server_config(port: int, ws_path: str, clients: list[dict[str, str]], home: Path) -> dict[str, Any]:
     return {
-        "log": {"loglevel": "warning", "access": str(home / "logs" / "access.log"),
-                "error": str(home / "logs" / "error.log")},
+        # Leave logs on stdout/stderr so systemd journals them; never write access
+        # metadata into an unmanaged file that can grow without log rotation.
+        "log": {"loglevel": "warning"},
         "inbounds": [{
             "tag": "nexus-vless-ws", "listen": "0.0.0.0", "port": port,
             "protocol": "vless",
