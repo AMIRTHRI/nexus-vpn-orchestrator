@@ -662,9 +662,10 @@ def create_instabox_public_port(port: int) -> str:
         raise NexusError("InstaBox could not publish the WebSocket port:\n" + output[-1200:])
     matches = re.findall(r"https://[A-Za-z0-9.-]+", output)
     if not matches:
+        run_command(["instabox-port", "unpublish", str(port)], timeout=30, check=False)
         raise NexusError(
-            "Port publish returned no URL. The service is running; publish the local port "
-            "in InstaBox, then set it with the set-endpoint command."
+            "Port publish returned no URL. The publish request was rolled back where possible. "
+            "Publish the local port manually, then set it with set-endpoint."
         )
     return normalize_host(matches[-1])
 
@@ -866,6 +867,7 @@ def install_xray(args: argparse.Namespace) -> None:
     uid, gid, user_created = ensure_service_user()
     home_preexisting_empty = home.exists()
     started = False
+    port_published = False
     stage = Path(tempfile.mkdtemp(prefix="nexus-stage-", dir="/tmp"))
     try:
         ensure_dirs(p, uid, gid)
@@ -904,6 +906,7 @@ def install_xray(args: argparse.Namespace) -> None:
 
         if args.publish:
             host = create_instabox_public_port(port)
+            port_published = True
         if host:
             state = load_state(home)
             state["host"] = host
@@ -925,6 +928,8 @@ def install_xray(args: argparse.Namespace) -> None:
         if args.platform == "instabox":
             print("For persistent availability on a paid plan, review InstaBox auto-suspend settings.")
     except Exception:
+        if port_published:
+            run_command(["instabox-port", "unpublish", str(port)], timeout=30, check=False)
         if started:
             systemctl("disable", "--now", SERVICE_NAME, check=False)
         SERVICE_FILE.unlink(missing_ok=True)
@@ -948,20 +953,30 @@ def get_live_config(home: Path) -> tuple[dict[str, Any], list[dict[str, str]], d
 def apply_registry(home: Path, registry: list[dict[str, str]], config: dict[str, Any],
                    backup: bool = True) -> None:
     p = paths(home)
+    previous_registry = load_registry(home)
+    previous_config = load_json(p["config"], {})
     if backup:
         backup_files(home)
     config["inbounds"][0]["settings"]["clients"] = [
         {"id": item["uuid"], "email": item["label"]} for item in registry
     ]
     gid = grp.getgrnam("nexus").gr_gid
-    write_json(p["registry"], {"clients": registry}, 0o600)
-    os.chown(p["registry"], 0, 0)
-    write_json(p["config"], config, 0o640, 0, gid)
-    xray_test(p["binary"], p["config"])
-    systemctl("restart", SERVICE_NAME)
-    active = systemctl("is-active", SERVICE_NAME, check=False).stdout.strip()
-    if active != "active":
-        raise NexusError("Service restart failed after client registry update.")
+    try:
+        write_json(p["registry"], {"clients": registry}, 0o600)
+        os.chown(p["registry"], 0, 0)
+        write_json(p["config"], config, 0o640, 0, gid)
+        xray_test(p["binary"], p["config"])
+        systemctl("restart", SERVICE_NAME)
+        active = systemctl("is-active", SERVICE_NAME, check=False).stdout.strip()
+        if active != "active":
+            raise NexusError("Service restart failed after client registry update.")
+    except Exception:
+        write_json(p["registry"], {"clients": previous_registry}, 0o600)
+        os.chown(p["registry"], 0, 0)
+        write_json(p["config"], previous_config, 0o640, 0, gid)
+        xray_test(p["binary"], p["config"])
+        systemctl("restart", SERVICE_NAME, check=False)
+        raise
 
 
 def add_client(home: Path, label: str) -> None:
