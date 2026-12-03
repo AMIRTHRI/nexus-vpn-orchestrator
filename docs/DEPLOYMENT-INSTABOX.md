@@ -86,4 +86,4 @@ Replace MACHINE with the actual machine name/ID. This disables idle auto-pause o
 
     sudo python3 nexus.py uninstall
 
-This removes the service while retaining the data folder and backup. Add --unpublish to request removal of the published port. Add --purge-data only when you intentionally want the local NEXUS data removed; it first copies a recovery backup outside the data folder.
+This removes the service while retaining the data folder and backup. Add --unpublish to print the exact manual cleanup path. Remove the port from the InstaBox dashboard Ports tab or, from the authenticated management CLI, run `instabox port unpublish MACHINE PORT`. Add --purge-data only when you intentionally want the local NEXUS data removed; it first copies a recovery backup beside the data folder, which can later be restored with the restore command.
