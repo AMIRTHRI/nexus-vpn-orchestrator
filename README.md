@@ -197,6 +197,7 @@ A local UDP bind or an active process is never reported as public WireGuard conn
     ├── tests/
     │   └── test_nexus.py
     ├── docs/
+    │   ├── ARCHITECTURE.md
     │   ├── INSTABox-NOTES.md
     │   ├── RESEARCH-DECISION.md
     │   └── DEPLOYMENT-INSTABOX.md
