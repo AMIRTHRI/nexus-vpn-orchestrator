@@ -1330,7 +1330,7 @@ def uninstall(home: Path, purge: bool, unpublish: bool) -> None:
         print("The InstaBox published port will also be unpublished.")
     require_confirm("UNINSTALL NEXUS")
     backup = backup_files(home)
-    if p["tuning_state"].exists():
+    if p["tuning_state"].exists() or SYSCTL_FILE.exists():
         # The uninstall confirmation covers restoring the previous host tuning.
         revert_tcp_tuning(home, require_user_confirmation=False)
     if purge:
