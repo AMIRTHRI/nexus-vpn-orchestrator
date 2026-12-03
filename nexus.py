@@ -407,6 +407,14 @@ def xray_asset_name() -> str:
     raise NexusError(f"Unsupported architecture for official Xray asset: {machine}")
 
 
+def parse_sha256_digest(digest_file: bytes) -> str:
+    """Extract Xray's documented 256= SHA256 digest field."""
+    match = re.search(rb"(?m)^256=\s*([0-9a-fA-F]{64})\s*$", digest_file)
+    if not match:
+        raise NexusError("Official Xray .dgst file has no recognizable SHA256 line; refusing install.")
+    return match.group(1).decode("ascii").lower()
+
+
 def fetch_verified_xray(stage: Path) -> tuple[Path, str, str]:
     release_data = json.loads(http_get(XRAY_API, 2 * 1024 * 1024).decode("utf-8"))
     if release_data.get("draft") or release_data.get("prerelease"):
@@ -420,10 +428,7 @@ def fetch_verified_xray(stage: Path) -> tuple[Path, str, str]:
         raise NexusError(f"Release {tag} does not publish both {wanted} and its .dgst checksum.")
     archive = http_get(assets[wanted]["browser_download_url"])
     digest_file = http_get(assets[f"{wanted}.dgst"]["browser_download_url"], 16 * 1024)
-    match = re.search(rb"(?m)^256=\s*([0-9a-fA-F]{64})\s*$", digest_file)
-    if not match:
-        raise NexusError("Official Xray .dgst file has no recognizable SHA256 line; refusing install.")
-    expected = match.group(1).decode("ascii").lower()
+    expected = parse_sha256_digest(digest_file)
     actual = sha256_bytes(archive)
     if not secrets.compare_digest(expected, actual):
         raise NexusError("Xray archive SHA256 verification failed.")
