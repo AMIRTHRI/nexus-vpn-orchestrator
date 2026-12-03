@@ -273,7 +273,7 @@ def protocol_matrix(report: HostReport, platform_hint: str = "unknown") -> list[
          "status": "NOT DOCUMENTED — UDP INGRESS UNAVAILABLE" if platform_is_webport else "UDP INGRESS UNKNOWN",
          "reason": "QUIC is UDP-based; no public UDP capability is assumed."},
         {"option": "AmneziaWG",
-         "status": "UDP INGRESS UNKNOWN",
+         "status": "NOT DOCUMENTED — UDP INGRESS UNAVAILABLE" if platform_is_webport else "UDP INGRESS UNKNOWN",
          "reason": "Userspace mode can avoid a kernel module but does not remove the UDP transport requirement."},
         {"option": "Xray / sing-box TUN mode",
          "status": "HOST CAPABILITY CHECK REQUIRED",
