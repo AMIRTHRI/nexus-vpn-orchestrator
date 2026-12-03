@@ -165,19 +165,24 @@ def container_hint() -> str:
 
 
 def local_port_state(port: int, proto: str) -> str:
-    path = "/proc/net/tcp" if proto == "tcp" else "/proc/net/udp"
-    raw = read_file(path)
-    if raw is None:
-        return "unknown"
+    if proto not in {"tcp", "udp"}:
+        raise ValueError("proto must be tcp or udp")
+    tables = [f"/proc/net/{proto}", f"/proc/net/{proto}6"]
     target = f"{port:04X}"
-    for line in raw.splitlines()[1:]:
-        fields = line.split()
-        if len(fields) > 3 and fields[1].rsplit(":", 1)[-1].upper() == target:
-            state = fields[3]
-            if proto == "tcp":
-                return "LISTEN" if state == "0A" else f"present(state={state})"
-            return "bound"
-    return "no local socket found"
+    found_table = False
+    for path in tables:
+        raw = read_file(path)
+        if raw is None:
+            continue
+        found_table = True
+        for line in raw.splitlines()[1:]:
+            fields = line.split()
+            if len(fields) > 3 and fields[1].rsplit(":", 1)[-1].upper() == target:
+                state = fields[3]
+                if proto == "tcp":
+                    return "LISTEN" if state == "0A" else f"present(state={state})"
+                return "bound"
+    return "no local socket found" if found_table else "unknown"
 
 
 @dataclass
@@ -662,8 +667,9 @@ def save_client_profile(home: Path, host: str, ws_path: str, client: dict[str, s
             image = qrcode.make(profile)
             image.save(qr_path)
             os.chmod(qr_path, 0o600)
-        except ImportError:
-            pass
+        except Exception as exc:
+            qr_path.unlink(missing_ok=True)
+            print(color(f"QR generation skipped; the private VLESS text profile is available: {exc}", "yellow"))
     return target
 
 
@@ -1120,9 +1126,10 @@ def update_xray(home: Path) -> None:
     ensure_root()
     ensure_systemd()
     p = paths(home)
-    _, _, _ = get_live_config(home)
+    _, _, previous_state = get_live_config(home)
     require_confirm("UPDATE XRAY CORE")
     stage = Path(tempfile.mkdtemp(prefix="nexus-update-", dir="/tmp"))
+    backup: Path | None = None
     try:
         extracted, tag, digest = fetch_verified_xray(stage)
         backup = backup_files(home)
@@ -1132,23 +1139,28 @@ def update_xray(home: Path) -> None:
         os.chmod(candidate, 0o755)
         shutil.copy2(candidate, p["binary"])
         os.chown(p["binary"], 0, grp.getgrnam("nexus").gr_gid)
-        try:
-            xray_test(p["binary"], p["config"])
-            systemctl("restart", SERVICE_NAME)
-            if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
-                raise NexusError("Updated service did not become active.")
-        except Exception:
-            if old_binary.exists():
-                shutil.copy2(old_binary, p["binary"])
-                os.chmod(p["binary"], 0o755)
-                systemctl("restart", SERVICE_NAME, check=False)
-            raise
-        state = load_state(home)
+        xray_test(p["binary"], p["config"])
+        systemctl("restart", SERVICE_NAME)
+        if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
+            raise NexusError("Updated service did not become active.")
+        state = dict(previous_state)
         state["xray_version"] = tag
         state["xray_sha256"] = digest
         state["updated_at"] = datetime.now(timezone.utc).isoformat()
         write_json(p["state"], state, 0o600)
         print(color(f"Xray updated to {tag}. Backup: {backup}", "green"))
+    except Exception:
+        if backup is not None:
+            old_binary = backup / "bin" / "xray"
+            if old_binary.is_file():
+                shutil.copy2(old_binary, p["binary"])
+                os.chown(p["binary"], 0, grp.getgrnam("nexus").gr_gid)
+                os.chmod(p["binary"], 0o755)
+            write_json(p["state"], previous_state, 0o600)
+            if p["binary"].exists() and p["config"].exists():
+                xray_test(p["binary"], p["config"])
+                systemctl("restart", SERVICE_NAME, check=False)
+        raise
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
