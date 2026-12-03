@@ -1,56 +1,116 @@
-import unittest
+import os
 import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import nexus
 
 
-class ParseOsReleaseTests(unittest.TestCase):
-    def test_parses_quoted_fields(self):
-        parsed = nexus.parse_os_release('ID=ubuntu\nPRETTY_NAME="Ubuntu 26.04 LTS"\nVERSION_ID="26.04"')
-        self.assertEqual(parsed["ID"], "ubuntu")
-        self.assertEqual(parsed["PRETTY_NAME"], "Ubuntu 26.04 LTS")
-        self.assertEqual(parsed["VERSION_ID"], "26.04")
+def sample_report():
+    return nexus.HostReport(
+        os_id="debian", os_name="Debian GNU/Linux 13", os_version="13",
+        kernel="6.12", architecture="x86_64", python="3.13",
+        init="systemd", container="unknown", cpu_count=4,
+        memory_bytes=8 * 1024**3, disk_free_bytes=20 * 1024**3,
+        tun_exists=False, tun_readable=False, tun_writable=False,
+        cap_net_admin=False, cap_net_raw=False, cap_sys_admin=False,
+        docker="Docker version test", systemd="systemd test",
+        default_route="unknown", interfaces="unknown",
+        firewall_tools=["nft"], ports={},
+    )
 
-    def test_missing_file_is_unknown(self):
+
+class ParseAndValidationTests(unittest.TestCase):
+    def test_parses_os_release(self):
+        parsed = nexus.parse_os_release(
+            'ID=debian\nPRETTY_NAME="Debian GNU/Linux 13"\nVERSION_ID="13"'
+        )
+        self.assertEqual(parsed["ID"], "debian")
+        self.assertEqual(parsed["PRETTY_NAME"], "Debian GNU/Linux 13")
+
+    def test_missing_os_release(self):
         self.assertEqual(nexus.parse_os_release(None), {})
 
-
-class CapabilityMatrixTests(unittest.TestCase):
-    def setUp(self):
-        self.report = nexus.HostReport(
-            os_id="ubuntu", os_name="Ubuntu", os_version="24.04",
-            kernel="6.8", architecture="x86_64", python="3.12",
-            init="systemd", container="Docker marker", cpu_count=2,
-            memory_bytes=2 * 1024**3, disk_free_bytes=10 * 1024**3,
-            tun_exists=False, tun_readable=False, tun_writable=False,
-            cap_net_admin=False, cap_net_raw=False, cap_sys_admin=False,
-            docker="Docker version test", systemd="systemd test",
-            default_route="unknown", interfaces="unknown",
-            firewall_tools=["nft"], ports={},
+    def test_normalizes_instabox_url(self):
+        self.assertEqual(
+            nexus.normalize_host("https://18080-machineid.instabox.tech/"),
+            "18080-machineid.instabox.tech",
         )
 
-    def test_instabox_marks_udp_dependent_protocols_unknown_or_blocked(self):
-        matrix = nexus.protocol_matrix(self.report, "instabox")
-        by_name = {item["option"]: item for item in matrix}
-        self.assertIn("UDP", by_name["Standard WireGuard"]["status"])
-        self.assertIn("UDP", by_name["Hysteria2 / TUIC"]["status"])
-        self.assertIn("UDP", by_name["AmneziaWG"]["reason"])
+    def test_rejects_endpoint_path(self):
+        with self.assertRaises(nexus.NexusError):
+            nexus.normalize_host("https://example.com/private/path")
 
-    def test_https_candidate_is_not_claimed_verified(self):
-        matrix = nexus.protocol_matrix(self.report, "https-only")
-        self.assertIn("CANDIDATE", matrix[0]["status"])
-        self.assertIn("TEST REQUIRED", matrix[0]["status"])
+    def test_rejects_invalid_client_label(self):
+        with self.assertRaises(nexus.NexusError):
+            nexus.validate_label("   ")
 
-    def test_tun_mode_requires_actual_device_and_capability(self):
-        matrix = nexus.protocol_matrix(self.report, "unknown")
+    def test_sanitizes_client_label(self):
+        self.assertEqual(nexus.validate_label("Amir phone 2"), "Amir-phone-2")
+
+
+class CompatibilityTests(unittest.TestCase):
+    def test_instabox_explains_udp_limitation(self):
+        matrix = nexus.protocol_matrix(sample_report(), "instabox")
+        rows = {row["option"]: row for row in matrix}
+        self.assertIn("UDP", rows["Standard WireGuard"]["status"])
+        self.assertIn("UDP", rows["Hysteria2 / TUIC"]["status"])
+        self.assertIn("WebSocket", rows["VLESS / Xray over WebSocket + HTTPS"]["option"])
+
+    def test_tun_mode_requires_device_and_capability(self):
+        matrix = nexus.protocol_matrix(sample_report(), "unknown")
         self.assertIn("TUN device usable=no", matrix[-1]["reason"])
         self.assertIn("CAP_NET_ADMIN=no", matrix[-1]["reason"])
 
 
-class ReadOnlyCommandTests(unittest.TestCase):
-    def test_command_does_not_use_shell(self):
+class XrayConfigurationTests(unittest.TestCase):
+    def test_generates_authenticated_vless_websocket_inbound(self):
+        client_id = "a8d4edaa-9ca3-48d2-8c77-5043434a3abc"
+        client = {"uuid": client_id, "label": "amir-phone"}
+        config = nexus.xray_server_config(18080, "/nexus/random", [client], Path("/data/nexus"))
+        inbound = config["inbounds"][0]
+        self.assertEqual(inbound["protocol"], "vless")
+        self.assertEqual(inbound["port"], 18080)
+        self.assertEqual(inbound["settings"]["clients"][0]["id"], client_id)
+        self.assertEqual(inbound["settings"]["decryption"], "none")
+        self.assertEqual(inbound["streamSettings"]["network"], "ws")
+        self.assertEqual(inbound["streamSettings"]["wsSettings"]["path"], "/nexus/random")
+        self.assertFalse(inbound["sniffing"]["enabled"])
+        self.assertEqual(config["outbounds"][0]["protocol"], "freedom")
+
+    def test_vless_uri_has_tls_ws_and_path(self):
+        uri = nexus.make_vless_uri(
+            "18080-abc.instabox.tech", "/nexus/unique-path",
+            "a8d4edaa-9ca3-48d2-8c77-5043434a3abc", "amir-phone"
+        )
+        self.assertTrue(uri.startswith("vless://a8d4edaa-"))
+        self.assertIn("@18080-abc.instabox.tech:443?", uri)
+        self.assertIn("security=tls", uri)
+        self.assertIn("type=ws", uri)
+        self.assertIn("path=%2Fnexus%2Funique-path", uri)
+
+    def test_systemd_unit_uses_unprivileged_user_and_hardening(self):
+        unit = nexus.systemd_unit(Path("/data/nexus"))
+        self.assertIn("User=nexus", unit)
+        self.assertIn("NoNewPrivileges=true", unit)
+        self.assertIn("ProtectSystem=strict", unit)
+        self.assertIn("Restart=on-failure", unit)
+
+
+class ReleaseAndSafetyTests(unittest.TestCase):
+    def test_architecture_mapping(self):
+        with patch.object(nexus.platform, "machine", return_value="x86_64"):
+            self.assertEqual(nexus.xray_asset_name(), "Xray-linux-64.zip")
+        with patch.object(nexus.platform, "machine", return_value="aarch64"):
+            self.assertEqual(nexus.xray_asset_name(), "Xray-linux-arm64-v8a.zip")
+
+    def test_unsupported_architecture_fails_closed(self):
+        with patch.object(nexus.platform, "machine", return_value="mips"):
+            with self.assertRaises(nexus.NexusError):
+                nexus.xray_asset_name()
+
+    def test_command_never_uses_shell(self):
         with patch.object(nexus.shutil, "which", return_value="/usr/bin/example"), \
              patch.object(nexus.subprocess, "run") as mocked:
             mocked.return_value.returncode = 0
@@ -60,29 +120,34 @@ class ReadOnlyCommandTests(unittest.TestCase):
         self.assertFalse(mocked.call_args.kwargs.get("shell", False))
         self.assertEqual(mocked.call_args.kwargs["stdin"], nexus.subprocess.DEVNULL)
 
-    def test_plan_explicitly_says_no_install(self):
-        report = self.report_for_plan()
-        plan = nexus.make_plan(report, "3x-ui", "instabox")
-        self.assertTrue(any("No package install" in row["action"] for row in plan))
-        self.assertTrue(any(row["phase"] == "BLOCKED" for row in plan))
+    def test_dry_run_contains_no_mutating_execution(self):
+        rows = nexus.install_plan("instabox", 18080, None, True, Path("/data/nexus"))
+        self.assertTrue(any("PUBLIC InstaBox HTTPS port" in row for row in rows))
+        self.assertTrue(any("no inbound UDP" in row for row in rows))
+        self.assertTrue(any("SHA256" in row for row in rows))
 
 
-    def test_json_report_refuses_to_overwrite_existing_file(self):
-        report = self.report_for_plan()
+class FileSafetyTests(unittest.TestCase):
+    def test_atomic_write_uses_requested_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "secret.txt"
+            nexus.atomic_write(target, "secret", 0o600)
+            self.assertEqual(target.read_text(), "secret")
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def test_json_export_never_overwrites(self):
+        report = sample_report()
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "report.json"
-            target.write_text("keep-me", encoding="utf-8")
+            target.write_text("preserve", encoding="utf-8")
             with self.assertRaises(FileExistsError):
-                nexus.save_json(report, str(target))
-            self.assertEqual(target.read_text(encoding="utf-8"), "keep-me")
+                nexus.save_json_report(report, str(target))
+            self.assertEqual(target.read_text(encoding="utf-8"), "preserve")
 
-    def report_for_plan(self):
-        return nexus.HostReport(
-            "ubuntu", "Ubuntu", "24.04", "6.8", "x86_64", "3.12",
-            "systemd", "unknown", 2, 2_000_000_000, 10_000_000_000,
-            False, False, False, False, False, False, "not detected",
-            "systemd", "unknown", "unknown", [], {},
-        )
+    def test_backup_path_builder_isolated(self):
+        p = nexus.paths(Path("/data/nexus"))
+        self.assertEqual(p["binary"], Path("/data/nexus/bin/xray"))
+        self.assertEqual(p["registry"], Path("/data/nexus/conf/clients.json"))
 
 
 if __name__ == "__main__":
