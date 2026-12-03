@@ -82,6 +82,7 @@ NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط 
 ## مدیریت سرویس و دستگاه‌ها
 
     sudo python3 nexus.py status
+    sudo python3 nexus.py logs --lines 100
     sudo python3 nexus.py verify
     sudo python3 nexus.py verify --full
     sudo python3 nexus.py list-clients
