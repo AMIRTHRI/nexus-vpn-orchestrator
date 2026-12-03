@@ -1,8 +1,9 @@
-import os
-import tempfile
+import socket
+import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
+from pathlib import Path
+import tempfile
 
 import nexus
 
@@ -37,6 +38,14 @@ class ParseAndValidationTests(unittest.TestCase):
             nexus.normalize_host("https://18080-machineid.instabox.tech/"),
             "18080-machineid.instabox.tech",
         )
+
+    def test_rejects_credential_bearing_endpoint(self):
+        with self.assertRaises(nexus.NexusError):
+            nexus.normalize_host("https://user:secret@example.com")
+
+    def test_rejects_non_default_https_port(self):
+        with self.assertRaises(nexus.NexusError):
+            nexus.normalize_host("https://example.com:8443")
 
     def test_rejects_endpoint_path(self):
         with self.assertRaises(nexus.NexusError):
@@ -78,6 +87,7 @@ class XrayConfigurationTests(unittest.TestCase):
         self.assertEqual(inbound["streamSettings"]["wsSettings"]["path"], "/nexus/random")
         self.assertFalse(inbound["sniffing"]["enabled"])
         self.assertEqual(config["outbounds"][0]["protocol"], "freedom")
+        self.assertEqual(config["log"], {"loglevel": "warning"})
 
     def test_vless_uri_has_tls_ws_and_path(self):
         uri = nexus.make_vless_uri(
@@ -110,6 +120,14 @@ class ReleaseAndSafetyTests(unittest.TestCase):
             with self.assertRaises(nexus.NexusError):
                 nexus.xray_asset_name()
 
+    def test_parses_official_xray_dgst_sha256_line(self):
+        digest = b"1=abcd\n256=" + (b"a" * 64) + b"\n"
+        self.assertEqual(nexus.parse_sha256_digest(digest), "a" * 64)
+
+    def test_rejects_malformed_xray_dgst(self):
+        with self.assertRaises(nexus.NexusError):
+            nexus.parse_sha256_digest(b"sha256: deadbeef")
+
     def test_command_never_uses_shell(self):
         with patch.object(nexus.shutil, "which", return_value="/usr/bin/example"), \
              patch.object(nexus.subprocess, "run") as mocked:
@@ -125,6 +143,41 @@ class ReleaseAndSafetyTests(unittest.TestCase):
         self.assertTrue(any("PUBLIC InstaBox HTTPS port" in row for row in rows))
         self.assertTrue(any("no inbound UDP" in row for row in rows))
         self.assertTrue(any("SHA256" in row for row in rows))
+
+    def test_cli_exposes_full_lifecycle_commands(self):
+        parser = nexus.build_parser()
+        for command in ("install", "status", "logs", "verify", "add-client",
+                        "remove-client", "list-clients", "backup", "restore",
+                        "update", "uninstall", "panel-list"):
+            with self.subTest(command=command):
+                args = parser.parse_args([command] + (["--label", "tablet"] if command == "add-client" else []))
+                self.assertEqual(args.command, command)
+
+
+class SocketTests(unittest.TestCase):
+    def test_recv_exact_handles_fragmented_stream(self):
+        receiver, sender = socket.socketpair()
+        try:
+            def send_fragments():
+                for part in (b"\x05", b"\x00", b"OK"):
+                    sender.sendall(part)
+            worker = threading.Thread(target=send_fragments)
+            worker.start()
+            self.assertEqual(nexus.recv_exact(receiver, 4), b"\x05\x00OK")
+            worker.join(timeout=2)
+            self.assertFalse(worker.is_alive())
+        finally:
+            receiver.close()
+            sender.close()
+
+    def test_recv_exact_reports_premature_close(self):
+        receiver, sender = socket.socketpair()
+        sender.close()
+        try:
+            with self.assertRaises(nexus.NexusError):
+                nexus.recv_exact(receiver, 1)
+        finally:
+            receiver.close()
 
 
 class FileSafetyTests(unittest.TestCase):
