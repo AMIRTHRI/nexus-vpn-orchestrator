@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import nexus
@@ -63,6 +65,16 @@ class ReadOnlyCommandTests(unittest.TestCase):
         plan = nexus.make_plan(report, "3x-ui", "instabox")
         self.assertTrue(any("No package install" in row["action"] for row in plan))
         self.assertTrue(any(row["phase"] == "BLOCKED" for row in plan))
+
+
+    def test_json_report_refuses_to_overwrite_existing_file(self):
+        report = self.report_for_plan()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "report.json"
+            target.write_text("keep-me", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                nexus.save_json(report, str(target))
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep-me")
 
     def report_for_plan(self):
         return nexus.HostReport(
