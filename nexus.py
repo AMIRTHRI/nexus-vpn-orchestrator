@@ -682,10 +682,9 @@ def create_instabox_public_port(port: int) -> str:
         raise NexusError("InstaBox could not publish the WebSocket port:\n" + output[-1200:])
     matches = re.findall(r"https://[A-Za-z0-9.-]+", output)
     if not matches:
-        run_command(["instabox-port", "unpublish", str(port)], timeout=30, check=False)
         raise NexusError(
-            "Port publish returned no URL. The publish request was rolled back where possible. "
-            "Publish the local port manually, then set it with set-endpoint."
+            "Port publish returned no URL. Check the InstaBox Ports tab and unpublish the port "
+            "there if it was created. You can then publish it manually and use set-endpoint."
         )
     return normalize_host(matches[-1])
 
@@ -963,7 +962,11 @@ def install_xray(args: argparse.Namespace) -> None:
             print("For persistent availability on a paid plan, review InstaBox auto-suspend settings.")
     except Exception:
         if port_published:
-            run_command(["instabox-port", "unpublish", str(port)], timeout=30, check=False)
+            print(color(
+                f"Warning: local installation rolled back, but public port {port} may still be published. "
+                "Unpublish it from the InstaBox dashboard Ports tab or authenticated management CLI.",
+                "yellow",
+            ))
         if started:
             systemctl("disable", "--now", SERVICE_NAME, check=False)
         SERVICE_FILE.unlink(missing_ok=True)
@@ -1257,11 +1260,11 @@ def uninstall(home: Path, purge: bool, unpublish: bool) -> None:
     systemctl("daemon-reload")
     systemctl("reset-failed", SERVICE_NAME, check=False)
     if unpublish and state.get("platform") == "instabox" and state.get("port"):
-        unpublish_result = run_command(
-            ["instabox-port", "unpublish", str(state["port"])], timeout=30, check=False
-        )
-        if unpublish_result.returncode != 0:
-            print(color("Warning: service removed, but InstaBox port unpublish was not confirmed.", "yellow"))
+        print(color(
+            "Manual port cleanup required: use the InstaBox dashboard Ports tab, or run "
+            f"instabox port unpublish MACHINE {state['port']} from the authenticated management CLI.",
+            "yellow",
+        ))
     if purge:
         shutil.rmtree(home)
     else:
@@ -1365,7 +1368,8 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--data-dir")
     remove_all = sub.add_parser("uninstall", help="Stop and remove NEXUS; keep data unless --purge-data is used")
     remove_all.add_argument("--purge-data", action="store_true")
-    remove_all.add_argument("--unpublish", action="store_true")
+    remove_all.add_argument("--unpublish", action="store_true",
+                            help="Print manual InstaBox unpublish instructions")
     remove_all.add_argument("--data-dir")
     sub.add_parser("panel-list", help="Show supported and external panel choices")
     return parser
