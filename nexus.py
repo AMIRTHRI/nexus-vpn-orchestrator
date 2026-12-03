@@ -39,6 +39,7 @@ GITHUB = "https://github.com/AMIRTHRI/nexus-vpn-orchestrator"
 XRAY_API = "https://api.github.com/repos/XTLS/Xray-core/releases/latest"
 SERVICE_NAME = "nexus-xray"
 SERVICE_FILE = Path("/etc/systemd/system/nexus-xray.service")
+SYSCTL_FILE = Path("/etc/sysctl.d/99-nexus-tcp-tuning.conf")
 COLORS = {
     "reset": "\033[0m", "cyan": "\033[96m", "blue": "\033[94m",
     "magenta": "\033[95m", "green": "\033[92m", "yellow": "\033[93m",
@@ -337,6 +338,7 @@ def paths(home: Path) -> dict[str, Path]:
         "config": home / "conf" / "config.json",
         "registry": home / "conf" / "clients.json",
         "state": home / "conf" / "state.json",
+        "tuning_state": home / "conf" / "tuning.json",
     }
 
 
@@ -622,13 +624,18 @@ def backup_files(home: Path, include_binary: bool = True) -> Path:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = p["backups"] / f"backup-{stamp}-{secrets.token_hex(3)}"
     dest.mkdir(parents=True, mode=0o700)
-    files = [p["config"], p["registry"], p["state"], SERVICE_FILE]
+    files = [p["config"], p["registry"], p["state"], p["tuning_state"], SERVICE_FILE, SYSCTL_FILE]
     if include_binary:
         files.append(p["binary"])
     manifest: dict[str, str] = {}
     for source in files:
         if source.is_file():
-            relative = "system/nexus-xray.service" if source == SERVICE_FILE else str(source.relative_to(home))
+            if source == SERVICE_FILE:
+                relative = "system/nexus-xray.service"
+            elif source == SYSCTL_FILE:
+                relative = "system/99-nexus-tcp-tuning.conf"
+            else:
+                relative = str(source.relative_to(home))
             target = dest / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
@@ -1327,6 +1334,103 @@ def save_json_report(report: HostReport, path: str) -> None:
     print(f"Report saved to: {target}")
 
 
+def get_sysctl_value(key: str) -> str | None:
+    return run_readonly(["sysctl", "-n", key])
+
+
+def tuning_report() -> dict[str, str]:
+    available = get_sysctl_value("net.ipv4.tcp_available_congestion_control") or "unknown"
+    return {
+        "available_congestion_controls": available,
+        "current_congestion_control": get_sysctl_value("net.ipv4.tcp_congestion_control") or "unknown",
+        "default_qdisc": get_sysctl_value("net.core.default_qdisc") or "unknown",
+        "bbr_available": "yes" if "bbr" in available.split() else "no" if available != "unknown" else "unknown",
+    }
+
+
+def revert_tcp_tuning(home: Path) -> None:
+    p = paths(home)
+    snapshot = load_json(p["tuning_state"], None)
+    if not isinstance(snapshot, dict):
+        raise NexusError("NEXUS has no saved TCP tuning snapshot to restore.")
+    if SYSCTL_FILE.exists():
+        content = SYSCTL_FILE.read_bytes()
+        if sha256_bytes(content) != snapshot.get("config_sha256"):
+            raise NexusError("The NEXUS sysctl file was modified externally; refusing to delete it.")
+    previous_cc = snapshot.get("previous_congestion_control")
+    previous_qdisc = snapshot.get("previous_default_qdisc")
+    if not previous_cc or not previous_qdisc:
+        raise NexusError("Saved TCP tuning snapshot is incomplete.")
+    require_confirm("RESTORE PREVIOUS TCP SETTINGS")
+    first = run_command(["sysctl", "-w", f"net.core.default_qdisc={previous_qdisc}"], check=False)
+    second = run_command(["sysctl", "-w", f"net.ipv4.tcp_congestion_control={previous_cc}"], check=False)
+    if first.returncode != 0 or second.returncode != 0:
+        # Return the runtime values to the NEXUS profile; keep its persistent file
+        # and snapshot so the operator can retry safely.
+        run_command(["sysctl", "-w", "net.core.default_qdisc=fq"], check=False)
+        run_command(["sysctl", "-w", "net.ipv4.tcp_congestion_control=bbr"], check=False)
+        raise NexusError("Could not restore the previous TCP settings; NEXUS tuning file and snapshot were kept.")
+    SYSCTL_FILE.unlink(missing_ok=True)
+    p["tuning_state"].unlink(missing_ok=True)
+    print(color(f"TCP settings restored: congestion={previous_cc}, qdisc={previous_qdisc}", "green"))
+
+
+def manage_tcp_tuning(platform_hint: str, apply: bool, revert: bool, home: Path) -> None:
+    values = tuning_report()
+    print(color("TCP PERFORMANCE CAPABILITY", "bold"))
+    for key, value in values.items():
+        print(f"  {key.replace('_', ' '):<32} {value}")
+    if revert:
+        ensure_root()
+        revert_tcp_tuning(home)
+        return
+    if not apply:
+        if platform_hint == "instabox":
+            print("InstaBox mode is read-only for kernel TCP tuning.")
+        print("BBR can help some high-latency TCP paths; it does not bypass plan bandwidth or egress limits.")
+        print("fq is a queuing discipline default for newly-created qdiscs; existing interfaces may need separate review.")
+        return
+    if platform_hint == "instabox":
+        raise NexusError("Kernel TCP tuning is intentionally read-only in InstaBox mode.")
+    ensure_root()
+    if values["bbr_available"] != "yes":
+        raise NexusError("BBR is not listed in the kernel's available congestion controls.")
+    previous_cc = values["current_congestion_control"]
+    previous_qdisc = values["default_qdisc"]
+    if previous_cc == "unknown" or previous_qdisc == "unknown":
+        raise NexusError("Current TCP kernel settings could not be read; refusing to change them.")
+    p = paths(home)
+    if SYSCTL_FILE.exists() or p["tuning_state"].exists():
+        raise NexusError("A NEXUS TCP tuning profile already exists. Use tune --revert first.")
+    config = (
+        "# Managed by NEXUS VPN ORCHESTRATOR. Do not edit manually.\n"
+        "net.core.default_qdisc=fq\n"
+        "net.ipv4.tcp_congestion_control=bbr\n"
+    )
+    require_confirm("APPLY BBR AND FQ TCP PROFILE")
+    atomic_write(SYSCTL_FILE, config, 0o644, 0, 0)
+    snapshot = {
+        "previous_congestion_control": previous_cc,
+        "previous_default_qdisc": previous_qdisc,
+        "config_sha256": sha256_bytes(config.encode("utf-8")),
+        "applied_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        run_command(["sysctl", "-p", str(SYSCTL_FILE)])
+        after = tuning_report()
+        if after["current_congestion_control"] != "bbr" or after["default_qdisc"] != "fq":
+            raise NexusError("Kernel did not retain both BBR and fq values.")
+        write_json(p["tuning_state"], snapshot, 0o600)
+    except Exception:
+        run_command(["sysctl", "-w", f"net.core.default_qdisc={previous_qdisc}"], check=False)
+        run_command(["sysctl", "-w", f"net.ipv4.tcp_congestion_control={previous_cc}"], check=False)
+        SYSCTL_FILE.unlink(missing_ok=True)
+        p["tuning_state"].unlink(missing_ok=True)
+        raise
+    print(color("BBR + fq profile applied and saved for reboot.", "green"))
+    print("This is a congestion-control change, not a guaranteed throughput increase. Measure before/after.")
+
+
 def panel_list() -> None:
     rows = [
         ("NEXUS-managed Xray", "FULL SUPPORT", "InstaBox HTTPS + WebSocket; personal authenticated use"),
@@ -1402,6 +1506,12 @@ def build_parser() -> argparse.ArgumentParser:
     remove_all.add_argument("--unpublish", action="store_true",
                             help="Print manual InstaBox unpublish instructions")
     remove_all.add_argument("--data-dir")
+    tune = sub.add_parser("tune", help="Inspect or manage safe TCP BBR/fq tuning")
+    tune.add_argument("--platform", choices=("unknown", "instabox", "linux"), default="unknown")
+    tune.add_argument("--apply", action="store_true", help="Apply BBR + fq after explicit confirmation")
+    tune.add_argument("--revert", action="store_true", help="Restore saved previous TCP settings")
+    tune.add_argument("--data-dir")
+
     sub.add_parser("panel-list", help="Show supported and external panel choices")
     return parser
 
@@ -1476,6 +1586,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         update_xray(home)
     elif args.command == "uninstall":
         uninstall(home, args.purge_data, args.unpublish)
+    elif args.command == "tune":
+        if args.apply and args.revert:
+            raise NexusError("Choose --apply or --revert, not both.")
+        if args.apply or args.revert:
+            ensure_root()
+        manage_tcp_tuning(args.platform, args.apply, args.revert, home)
     elif args.command == "panel-list":
         panel_list()
     else:
