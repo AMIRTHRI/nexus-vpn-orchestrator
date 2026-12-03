@@ -1129,8 +1129,12 @@ def restore_backup(home: Path, backup_arg: str) -> None:
         raise NexusError("Backup manifest is missing or invalid.")
     require_confirm("RESTORE NEXUS BACKUP")
     current = backup_files(home)
+    allowed = {"bin/xray", "conf/config.json", "conf/clients.json", "conf/state.json",
+               "system/nexus-xray.service"}
     try:
         for relative, expected in manifest.items():
+            if relative not in allowed:
+                raise NexusError(f"Backup contains an unsupported path: {relative}")
             source = backup / relative
             if not source.is_file() or sha256_bytes(source.read_bytes()) != expected:
                 raise NexusError(f"Backup integrity verification failed: {relative}")
@@ -1142,9 +1146,26 @@ def restore_backup(home: Path, backup_arg: str) -> None:
         systemctl("restart", SERVICE_NAME)
         if systemctl("is-active", SERVICE_NAME, check=False).stdout.strip() != "active":
             raise NexusError("Restored service did not become active.")
+        restored_state = load_state(home)
+        if restored_state.get("host"):
+            for item in load_registry(home):
+                save_client_profile(home, restored_state["host"], restored_state["ws_path"], item)
         print(color(f"Backup restored. Pre-restore snapshot: {current}", "green"))
     except Exception:
-        print(color(f"Restore failed. Pre-restore files are preserved at: {current}", "red"))
+        print(color(f"Restore failed. Attempting rollback from pre-restore snapshot: {current}", "red"))
+        current_manifest = load_json(current / "manifest.json", {})
+        for relative, expected in current_manifest.items():
+            if relative not in allowed:
+                continue
+            source = current / relative
+            if source.is_file() and sha256_bytes(source.read_bytes()) == expected:
+                target = SERVICE_FILE if relative == "system/nexus-xray.service" else home / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+        systemctl("daemon-reload", check=False)
+        if p["binary"].exists() and p["config"].exists():
+            xray_test(p["binary"], p["config"])
+            systemctl("restart", SERVICE_NAME, check=False)
         raise
 
 
@@ -1160,12 +1181,20 @@ def uninstall(home: Path, purge: bool, unpublish: bool) -> None:
         print("The InstaBox published port will also be unpublished.")
     require_confirm("UNINSTALL NEXUS")
     backup = backup_files(home)
+    if purge:
+        retained_backup = home.parent / f"{home.name}-pre-purge-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+        shutil.copytree(backup, retained_backup)
+        backup = retained_backup
     systemctl("disable", "--now", SERVICE_NAME, check=False)
     SERVICE_FILE.unlink(missing_ok=True)
     systemctl("daemon-reload")
     systemctl("reset-failed", SERVICE_NAME, check=False)
     if unpublish and state.get("platform") == "instabox" and state.get("port"):
-        run_command(["instabox-port", "unpublish", str(state["port"])], timeout=30, check=False)
+        unpublish_result = run_command(
+            ["instabox-port", "unpublish", str(state["port"])], timeout=30, check=False
+        )
+        if unpublish_result.returncode != 0:
+            print(color("Warning: service removed, but InstaBox port unpublish was not confirmed.", "yellow"))
     if purge:
         shutil.rmtree(home)
     else:
