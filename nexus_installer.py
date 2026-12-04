@@ -593,7 +593,7 @@ def update_xray(version: str | None) -> None:
         credentials_path = ETC_DIR / "credentials.json"
         credentials = json.loads(credentials_path.read_text(encoding="utf-8"))
         credentials["xray_version"] = tag
-        atomic_private(credentials_path, json.dumps(credentials, indent=2) + "\\n", 0o600)
+        atomic_private(credentials_path, json.dumps(credentials, indent=2) + "\n", 0o600)
         run(["systemctl", "restart", SERVICE], check=True, timeout=45)
         if not service_active() or not local_listener(int(credentials["port"])):
             raise RuntimeError("Updated service did not pass local health checks.")
