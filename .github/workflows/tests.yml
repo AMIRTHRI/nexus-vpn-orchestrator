@@ -21,7 +21,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Compile
-        run: python -m py_compile nexus.py
+      - name: Compile all Python sources
+        run: python -m compileall -q nexus.py nexus_core.py nexus_deploy.py nexus_installer.py nexus_adapters tests
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+      - name: CLI smoke checks
+        run: |
+          python nexus.py --help
+          python nexus_deploy.py --help
+          python nexus_installer.py --help
+      - name: Build package metadata
+        run: python -m pip install --no-deps .
