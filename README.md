@@ -71,6 +71,8 @@ python3 /data/nexus-downloads/nexus_installer.py --client-url https://YOUR-PUBLI
 ```
 این فایل حاوی credential اتصال است؛ عمومی‌اش نکن و برای دیگران نفرست. آن را در V2RayNG یا کلاینت سازگار وارد کن.
 
+**کدام نوع Port را انتخاب کنم؟** برای این نسخه در Dashboard → Ports پورت داخلی `10000` را به‌صورت **Public HTTPS web port معمولی** منتشر کن. گزینه‌ی Raw TCP Preview یک قابلیت جداست؛ با تنظیم WebSocket فعلی سازگار نیست و برای آن باید adapter و کانفیگ جداگانه ساخته شود. Raw TCP هم UDP نیست.
+
 **تأیید نهایی:** فعال بودن systemd فقط وضعیت محلی سرویس را ثابت می‌کند. تا وقتی کلاینت گوشی handshake موفق و انتقال ترافیک را نشان نداده، اتصال عمومی تأیید نشده است. Public port نیز هرکسی را که URL دارد به وب‌سرویس می‌رساند؛ از آن برای انتشار پنل مدیریتی بدون احراز هویت استفاده نکن.
 
 ### مدیریت سرویس
@@ -172,6 +174,8 @@ python3 /data/nexus-downloads/nexus_installer.py --client-url https://YOUR-PUBLI
 ```
 
 Client URI is written to `/data/nexus-xray/client-vless-uri.txt` with mode 0600. Import it into an Xray-compatible client. Public connectivity and client handshake are not claimed until independently tested.
+
+For this version, publish local port `10000` as the **standard Public HTTPS web port** in the dashboard. Do not select Raw TCP Preview: it is a separate transport, is not UDP, and is not compatible with this WebSocket backend without another adapter.
 
 ### Commands
 
