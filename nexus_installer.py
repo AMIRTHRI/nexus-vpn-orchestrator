@@ -277,7 +277,7 @@ def create_service_user() -> None:
     try:
         pwd.getpwnam(RUN_USER)
     except KeyError:
-        run(["useradd", "--system", "--home-dir", str(BASE), "--no-create-home",
+        run(["useradd", "--system", "--user-group", "--home-dir", str(BASE), "--no-create-home",
              "--shell", "/usr/sbin/nologin", RUN_USER], check=True)
     try:
         group = grp.getgrnam(RUN_USER)
