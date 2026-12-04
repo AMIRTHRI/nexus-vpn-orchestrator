@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import sys
 
-from nexus import collect_report, banner, human_bytes, render_report
+from nexus import collect_report, banner, render_report
 from nexus_core import atomic_write_private
 from nexus_adapters.catalog import PANELS, assess_panel
 from nexus_adapters.xray_ws import generate_config, generate_client_uri, new_credentials
@@ -42,6 +42,12 @@ def generate_ws(host: str, public_port: int, listen_port: int, output: str,
     uri = generate_client_uri(user_uuid, host, public_port, path)
     directory = Path(output).expanduser()
     directory.mkdir(parents=True, exist_ok=True)
+    expected = [directory / "xray-server.json", directory / "client-vless-uri.txt",
+                directory / "DEPLOYMENT-NOTES.txt"]
+    if not overwrite:
+        collisions = [str(path) for path in expected if path.exists()]
+        if collisions:
+            raise FileExistsError("Refusing to overwrite: " + ", ".join(collisions))
     server_path = atomic_write_private(
         directory / "xray-server.json",
         json.dumps(config, indent=2, ensure_ascii=False) + "\n",
