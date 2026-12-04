@@ -194,15 +194,19 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def parse_sha256_digest(text: str) -> str:
+    match = re.search(r"(?im)^.*256=\\s*([0-9a-fA-F]{64})\\s*$", text)
+    if not match:
+        raise RuntimeError("The official .dgst file contains no valid SHA-256 value.")
+    return match.group(1).lower()
+
+
 def install_downloaded_xray(version: str | None) -> str:
     tag, archive_url, digest_url = release_info(version)
     print(f"Official Xray release: {tag}")
     archive = fetch(archive_url)
     digest_text = fetch(digest_url).decode("utf-8", errors="replace")
-    match = re.search(r"(?m)^\s*256=\s*([0-9a-fA-F]{64})\s*$", digest_text)
-    if not match:
-        raise RuntimeError("The official .dgst file contains no valid SHA-256 value.")
-    expected = match.group(1).lower()
+    expected = parse_sha256_digest(digest_text)
     actual = sha256(archive)
     if actual != expected:
         raise RuntimeError("Xray archive SHA-256 mismatch; downloaded artifact rejected.")
@@ -273,12 +277,14 @@ def make_config(uid: str, ws_path: str, port: int) -> dict[str, Any]:
     }
 
 
-def create_service_user() -> None:
+def create_service_user() -> bool:
+    created = False
     try:
         pwd.getpwnam(RUN_USER)
     except KeyError:
         run(["useradd", "--system", "--user-group", "--home-dir", str(BASE), "--no-create-home",
              "--shell", "/usr/sbin/nologin", RUN_USER], check=True)
+        created = True
     try:
         group = grp.getgrnam(RUN_USER)
         gid = group.gr_gid
@@ -293,6 +299,31 @@ def create_service_user() -> None:
     if config_path.exists():
         os.chown(config_path, 0, gid)
         config_path.chmod(0o640)
+    return created
+
+
+def restore_backup(snapshot: Path) -> None:
+    """Restore only the expected NEXUS data subtree; reject unsafe tar paths."""
+    shutil.rmtree(BASE, ignore_errors=True)
+    with tarfile.open(snapshot, "r:gz") as archive:
+        for member in archive.getmembers():
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts or not member.isfile():
+                continue
+            if not member.name.startswith("nexus-xray/"):
+                continue
+            relative = Path(*path.parts[1:])
+            if not relative.parts:
+                continue
+            destination = BASE / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source = archive.extractfile(member)
+            if source is None:
+                continue
+            with source, destination.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            destination.chmod(member.mode & 0o777)
+    BASE.mkdir(parents=True, exist_ok=True)
 
 
 def unit_text() -> str:
@@ -365,6 +396,7 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
             print("Aborted. No system changes were made.")
             return
 
+    had_existing_data = BASE.exists()
     snapshot = make_backup()
     if snapshot:
         print(f"Existing NEXUS data backed up to {snapshot}")
@@ -383,7 +415,7 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
         atomic_private(ETC_DIR / "credentials.json",
                        json.dumps({"uuid": uid, "path": secret_path, "port": port,
                                    "xray_version": version_tag}, indent=2) + "\n", 0o600)
-        create_service_user()
+        created_user = create_service_user()
         os.chown(config_path, 0, grp.getgrnam(RUN_USER).gr_gid)
         config_path.chmod(0o640)
         unit = unit_text()
@@ -422,7 +454,19 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
             except Exception:
                 pass
         if snapshot:
+            try:
+                restore_backup(snapshot)
+                print(f"Previous NEXUS data restored from {snapshot}", file=sys.stderr)
+            except Exception as rollback_error:
+                print(f"Rollback needs manual review: {rollback_error}", file=sys.stderr)
             print(f"Backup retained: {snapshot}", file=sys.stderr)
+        elif not had_existing_data:
+            shutil.rmtree(BASE, ignore_errors=True)
+        if created_user:
+            try:
+                run(["userdel", RUN_USER], timeout=10)
+            except Exception:
+                pass
         raise
 
 
