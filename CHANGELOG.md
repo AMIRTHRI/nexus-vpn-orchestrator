@@ -1,13 +1,22 @@
 # Changelog
 
+## 0.4.0 — InstaBox installer and deployment guide
+- Added a standard-library InstaBox-specific installer for Xray VLESS-WebSocket.
+- Added Debian/Ubuntu amd64, systemd, root and persistent /data preflight gates.
+- Added official Xray stable release resolution and .dgst SHA-256 verification.
+- Added private config/credential generation, a dedicated unprivileged service account and hardened systemd unit.
+- Added service status, client URI generation, uninstall and purge operations with explicit confirmations.
+- Updated the InstaBox guide for the minimal template, SSH tokens, outbound network policy, public ports and Python 3 command.
+- Added tests and CI coverage for the InstaBox installer.
+
 ## 0.3.0 — Adapter catalog and private config generation
 - Added panel compatibility catalog for Hiddify, 3X-UI, Marzban, Remnawave and S-UI.
 - Added conservative panel preflight warnings for OS, RAM, disk, Docker and InstaBox constraints.
 - Added VLESS-over-WebSocket Xray configuration and client URI artifact generator.
 - Added private atomic file writing and overwrite protection for generated credentials.
-- Added explicit documentation that InstaBox public ports are HTTPS web publishing, while port-forward is a private localhost tunnel.
-- Clarified that WebSocket proxy support is not verified and requires an actual client handshake.
-- No privileged install, firewall mutation or remote installer execution is performed.
+- Added documentation that InstaBox public ports are HTTPS web publishing, while port-forward is a private localhost tunnel.
+- Clarified that WebSocket forwarding must be verified with an actual client handshake.
+- No privileged install, firewall mutation or remote installer execution is performed by the artifact generator.
 
 ## 0.2.0 — Host preflight and protocol planner
 - Expanded host detection: OS, kernel, architecture, init, container hints, CPU, memory and disk.
