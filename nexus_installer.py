@@ -553,6 +553,59 @@ def uninstall(purge: bool) -> None:
     print("Any public port must be unpublished separately in InstaBox Dashboard.")
 
 
+
+def require_installed() -> None:
+    if not is_root():
+        raise RuntimeError("Run with sudo/root.")
+    if not SERVICE_PATH.exists() or not (ETC_DIR / "config.json").exists():
+        raise RuntimeError("NEXUS Xray is not installed; run --install first.")
+
+
+def create_backup_action() -> Path:
+    require_installed()
+    snapshot = make_backup()
+    if snapshot is None:
+        raise RuntimeError("There is no NEXUS data directory to back up.")
+    print(f"Backup saved: {snapshot}")
+    return snapshot
+
+
+def update_xray(version: str | None) -> None:
+    report = host_report()
+    print_report(report)
+    require_host(report)
+    require_installed()
+    if not service_active():
+        raise RuntimeError("NEXUS service is not active. Start it before updating.")
+    answer = input("Type exactly 'UPDATE NEXUS XRAY' to continue: ").strip()
+    if answer != "UPDATE NEXUS XRAY":
+        print("Update cancelled. No changes made.")
+        return
+    snapshot = make_backup()
+    if snapshot is None:
+        raise RuntimeError("Could not create a backup before update; refusing to continue.")
+    try:
+        tag = install_downloaded_xray(version)
+        config_path = ETC_DIR / "config.json"
+        check = run([str(BIN_DIR / "xray"), "run", "-test", "-config", str(config_path)], timeout=20)
+        if check.returncode != 0:
+            raise RuntimeError("Updated Xray rejected the current config: " + (check.stderr or check.stdout)[-1000:])
+        credentials_path = ETC_DIR / "credentials.json"
+        credentials = json.loads(credentials_path.read_text(encoding="utf-8"))
+        credentials["xray_version"] = tag
+        atomic_private(credentials_path, json.dumps(credentials, indent=2) + "\\n", 0o600)
+        run(["systemctl", "restart", SERVICE], check=True, timeout=45)
+        if not service_active() or not local_listener(int(credentials["port"])):
+            raise RuntimeError("Updated service did not pass local health checks.")
+        print(f"Xray updated to {tag}. Local service is active; public reachability is not tested.")
+        print(f"Backup retained: {snapshot}")
+    except Exception:
+        print("Update failed; restoring previous binary and configuration.", file=sys.stderr)
+        run(["systemctl", "stop", SERVICE], timeout=20)
+        restore_backup(snapshot)
+        run(["systemctl", "start", SERVICE], timeout=30)
+        print(f"Rollback completed from {snapshot}", file=sys.stderr)
+        raise
 def main() -> int:
     parser = argparse.ArgumentParser(description="NEXUS InstaBox Xray personal-use installer")
     actions = parser.add_mutually_exclusive_group(required=True)
@@ -560,6 +613,8 @@ def main() -> int:
     actions.add_argument("--dry-run", action="store_true", help="Show installation plan without changes")
     actions.add_argument("--install", action="store_true", help="Install Xray VLESS-WebSocket service")
     actions.add_argument("--status", action="store_true", help="Show service status")
+    actions.add_argument("--backup", action="store_true", help="Create a private data/config backup")
+    actions.add_argument("--update", action="store_true", help="Update Xray with backup and rollback")
     actions.add_argument("--client-url", help="Generate client URI after publishing HTTPS port")
     actions.add_argument("--uninstall", action="store_true", help="Remove service, preserve credentials")
     actions.add_argument("--purge", action="store_true", help="Remove service and all local config/credentials")
@@ -588,6 +643,12 @@ def main() -> int:
             return 0
         if args.status:
             return status()
+        if args.backup:
+            create_backup_action()
+            return 0
+        if args.update:
+            update_xray(args.version)
+            return 0
         if args.client_url:
             if not is_root():
                 raise RuntimeError("Run with sudo/root to read the protected server credentials.")
