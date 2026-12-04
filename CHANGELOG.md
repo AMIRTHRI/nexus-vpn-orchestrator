@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 — Existing-service detection
+- Check whether the NEXUS systemd service already exists before checking whether its backend port is occupied.
+- Improve `--status` to show whether the local TCP listener accepts a connection.
+- Prevent an already-running NEXUS instance from producing a misleading port-in-use installation error.
+
 ## 0.4.0 — InstaBox installer and deployment guide
 - Added a standard-library InstaBox-specific installer for Xray VLESS-WebSocket.
 - Added Debian/Ubuntu amd64, systemd, root and persistent /data preflight gates.
