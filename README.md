@@ -169,6 +169,8 @@ Client URI is written to `/data/nexus-xray/client-vless-uri.txt` with mode 0600.
 systemctl status nexus-xray --no-pager
 journalctl -u nexus-xray -f
 systemctl restart nexus-xray
+python3 /data/nexus-downloads/nexus_installer.py --backup
+python3 /data/nexus-downloads/nexus_installer.py --update
 python3 /data/nexus-downloads/nexus_installer.py --uninstall
 python3 /data/nexus-downloads/nexus_installer.py --purge
 ```
