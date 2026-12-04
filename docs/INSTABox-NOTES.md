@@ -1,50 +1,65 @@
-# InstaBox Compatibility — Verified platform facts
+# InstaBox Compatibility — machine-specific notes
 
-Research checked: 4 December 2026. Re-check live provider documentation before deployment.
+Research checked: 4 December 2026. Verify the live provider documentation before each deployment.
 
-## What InstaBox documents
+## Facts visible in the user's machine dashboard
 
-- A machine is a Firecracker microVM. The default machine is Debian 13 (trixie), amd64, kernel 6.18.60; other templates differ. Python is preinstalled on most templates. The default template includes Docker, but `herdr` and `orca` omit it.
-- Persistent user data belongs under `/data`; the default persistent disk is 20 GiB.
-- `instabox port publish MACHINE PORT` creates a **public HTTPS URL for a web server** on that machine.
-- `instabox port-forward MACHINE PORT` creates a **private localhost tunnel** until the command exits.
-- The public-port documentation does not describe generic public raw UDP or arbitrary TCP forwarding.
-- Paid plans permit a VPN/proxy for the customer's own traffic subject to the Terms. The free plan prohibits a proxy/VPN/relay carrying general Internet traffic. A tunnel used only to reach the customer's own machine/apps is distinguished from that relay restriction.
+The screenshots supplied in this conversation show:
+- machine name: `connect`;
+- state: Running;
+- source template: `minimal`;
+- resource display: 2 vCPU, 4 GiB RAM, 20 GiB disk;
+- network policy: `Open: connects anywhere`;
+- terminal prompt is a root shell under `/data/home`.
+
+The resource display does not establish actual free disk; inspect `df -h / /data`.
+
+## What current InstaBox documentation says
+
+- All standard Debian templates have systemd; the `minimal` template is a small Debian 13 machine, and the base toolchain includes Python 3 with venv/pip, git, curl, jq, and passwordless sudo.
+- The minimal template does not include Docker. NEXUS's InstaBox Xray adapter does not depend on Docker.
+- Kernel modules are disabled in InstaBox templates (`CONFIG_MODULES` off). DKMS, out-of-tree modules, `modprobe`, and `insmod` cannot be used.
+- `/data` is persistent storage. Store service state and client config there.
+- The Settings option `Open: connects anywhere` is a network egress policy; it lets the machine initiate outbound connections. It does not publish an inbound port.
+- A public port gives an internal web server a public HTTPS URL. It is created separately in the dashboard's Ports tab.
+- A private port-forward is an authenticated localhost tunnel for the operator, not a permanent public VPN listener.
+- Public port proxying documents WebSocket support for private ports. The same Xray VLESS-WebSocket pattern through a public URL must still be confirmed by an actual client handshake; do not claim it from a published URL alone.
+- SSH tokens are temporary bearer-like access credentials (default lifetime seven days). Anyone holding the one-line SSH token can open a shell; revoke it if disclosed.
 
 Primary references:
+- https://instabox.sh/docs/machines/templates
+- https://instabox.sh/docs/access/ssh
+- https://instabox.sh/docs/access/ports
+- https://instabox.sh/docs/account/limits
 - https://instabox.sh/terms
-- https://instabox.sh/docs
-- https://instabox.sh/docs/ports.md
-- https://instabox.sh/docs/api/ports.md
-- https://instabox.sh/docs/limits.md
 
-## Protocol consequences
+## Recommended fit for this machine
 
-| Option | What is documented / required | NEXUS decision |
-|---|---|---|
-| VLESS WS behind HTTPS publication | Requires an HTTP reverse proxy that preserves WebSocket Upgrade and routes the path to the service. InstaBox public-port WebSocket behavior is not confirmed in the documentation retrieved here. | Experimental candidate only; require live handshake test |
-| VLESS gRPC/XHTTP | Requires the front door to preserve the relevant HTTP/2 or HTTP semantics and route correctly. | Unknown until verified |
-| WireGuard | Requires raw inbound UDP and a successful peer handshake. | Not supported by the documented HTTPS-only public-port feature |
-| Hysteria2 / TUIC | Require UDP/QUIC ingress. | Not supported by the documented HTTPS-only public-port feature |
-| AmneziaWG | Still uses UDP even in userspace mode. | Not supported by the documented HTTPS-only public-port feature |
-| Private port-forward | Localhost tunnel from a client machine while the CLI tunnel is running. | Useful for private admin access, not a permanent public VPN endpoint |
+The adapter installs Xray as a TCP WebSocket backend on local port 10000, with TLS terminated at the InstaBox HTTPS public port. It does not use Docker, TUN, a kernel module, WireGuard, or NET_ADMIN.
 
-## Default machine assumptions
+The 2 vCPU / 4 GiB profile is adequate for a modest personal Xray deployment. Real throughput depends on host egress limits, proxy path, client network, and usage caps; it is not guaranteed by RAM/CPU alone.
 
-NEXUS must detect, not assume:
-- exact template and OS;
-- whether Docker exists and works;
-- current user and sudo rights;
-- TUN device and Linux capabilities;
-- persistence and free space;
-- network ingress behavior.
+## Protocol decisions
 
-The default template is not the only template. The actual machine may be Ubuntu or another supported image. NEXUS must not assume Debian 13 if `/etc/os-release` says otherwise.
+| Option | InstaBox consequence |
+|---|---|
+| VLESS WebSocket behind HTTPS | Best candidate; publish the local backend port and verify with a real V2RayNG/Xray handshake |
+| VLESS gRPC/XHTTP | Not automatically assumed; front-door HTTP semantics need separate validation |
+| WireGuard kernel | Not suitable for this template: raw UDP public ingress is not documented and kernel modules are disabled |
+| Hysteria2 / TUIC | Require UDP/QUIC ingress; not supported by the documented HTTPS public-port feature |
+| AmneziaWG userspace | No kernel module needed in userspace mode, but it still requires UDP; not a solution to missing UDP ingress |
+| TUN mode | Requires accessible TUN device and NET_ADMIN; the TCP WS adapter avoids this requirement |
 
-## Safety and compliance
+## Python package error
 
-- Do not create artificial activity to defeat auto-pause or runtime limits.
-- Do not attempt to expose raw UDP through a feature documented only for HTTPS web publishing.
-- Do not publish an unauthenticated management panel.
-- Do not put API keys, UUIDs, private keys, or subscription URLs into public GitHub files or logs.
-- Use paid-plan personal VPN only within the current Terms.
+The Debian package named `python` is not the correct package to install. Use:
+- `python3` to run the app;
+- `python-is-python3` only if a `python` command alias is specifically desired.
+
+The current InstaBox minimal template includes Python 3, so check `python3 --version` first. If genuinely missing, refresh apt metadata and install `python3`, not `python`.
+
+## Policy
+
+The Terms updated 30 November 2026 prohibit general-traffic VPN/proxy relays on the free plan. Running a VPN/proxy for the account owner's own traffic is permitted on paid plans, subject to the rest of the agreement. Public ports are accessible to anyone with their URL, and the customer is responsible for what they expose.
+
+This project is intended for the owner's personal use. It is not designed for selling access, operating a public VPN exit, or circumventing platform quotas, network rules, or auto-pause.
