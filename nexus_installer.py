@@ -373,6 +373,24 @@ def service_active() -> bool:
     return result.returncode == 0
 
 
+def local_listener(port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_port_available(port: int) -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("0.0.0.0", port))
+    except OSError as exc:
+        raise RuntimeError(f"TCP port {port} is already in use or cannot be bound: {exc}") from exc
+    finally:
+        sock.close()
+
+
 def install(public_url: str | None, version: str | None, port: int, ws_path: str | None,
             confirm: bool) -> None:
     report = host_report()
@@ -380,6 +398,7 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
     require_host(report)
     if not 1024 <= port <= 65535:
         raise RuntimeError("Backend port must be between 1024 and 65535.")
+    ensure_port_available(port)
     if SERVICE_PATH.exists() or service_active():
         raise RuntimeError("NEXUS service already exists. Use --status or uninstall first; this installer will not overwrite it.")
     print("\nPlanned changes:")
@@ -407,8 +426,8 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
         version_tag = install_downloaded_xray(version)
         uid = str(uuid.uuid4())
         secret_path = ws_path or "/" + __import__("secrets").token_urlsafe(24)
-        if not secret_path.startswith("/") or len(secret_path) < 16:
-            raise RuntimeError("WebSocket path must start with / and be at least 16 characters.")
+        if not re.fullmatch(r"/[A-Za-z0-9._~-]{15,119}", secret_path):
+            raise RuntimeError("WebSocket path must be a /-prefixed 16–120 character URL-safe path.")
         config = make_config(uid, secret_path, port)
         config_path = ETC_DIR / "config.json"
         atomic_private(config_path, json.dumps(config, indent=2) + "\n", 0o600)
@@ -429,6 +448,8 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
         time.sleep(2)
         if not service_active():
             raise RuntimeError("systemd did not report NEXUS as active.")
+        if not local_listener(port):
+            raise RuntimeError(f"Xray service is active but TCP/{port} did not accept a local connection.")
         print("\nINSTALLATION COMPLETE — local service is running.")
         print(f"  Service: systemctl status {SERVICE}")
         print(f"  Backend: TCP {port}, WebSocket path stored privately")
@@ -481,6 +502,8 @@ def parse_public_host(raw: str) -> str:
 
 def write_client_files(public_url: str) -> Path:
     host = parse_public_host(public_url)
+    if not SERVICE_PATH.exists() or not service_active():
+        raise RuntimeError("NEXUS systemd service is not active; run --status and start it first.")
     credentials = json.loads((ETC_DIR / "credentials.json").read_text(encoding="utf-8"))
     uid, path, port = credentials["uuid"], credentials["path"], credentials["port"]
     from urllib.parse import quote
