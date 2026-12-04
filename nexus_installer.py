@@ -398,9 +398,9 @@ def install(public_url: str | None, version: str | None, port: int, ws_path: str
     require_host(report)
     if not 1024 <= port <= 65535:
         raise RuntimeError("Backend port must be between 1024 and 65535.")
-    ensure_port_available(port)
     if SERVICE_PATH.exists() or service_active():
-        raise RuntimeError("NEXUS service already exists. Use --status or uninstall first; this installer will not overwrite it.")
+        raise RuntimeError("NEXUS service already exists. Use --status or --client-url; do not run installation again.")
+    ensure_port_available(port)
     print("\nPlanned changes:")
     print(f"  - Download latest stable Xray from XTLS/Xray-core and verify .dgst SHA-256")
     print(f"  - Install binary under {BIN_DIR}")
@@ -526,6 +526,13 @@ def status() -> int:
     print_report(report)
     result = run(["systemctl", "status", SERVICE, "--no-pager"], timeout=15)
     print(result.stdout or result.stderr or "Service is not installed.")
+    if service_active():
+        try:
+            credentials = json.loads((ETC_DIR / "credentials.json").read_text(encoding="utf-8"))
+            port = int(credentials["port"])
+            print(f"Local TCP/{port} listener: " + ("ACCEPTING" if local_listener(port) else "NO RESPONSE"))
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            print(f"Local listener check unavailable: {exc}")
     print("Public reachability / client handshake: not proven by local status.")
     return result.returncode
 
