@@ -32,8 +32,6 @@ def generate_config(user_uuid: str, port: int, ws_path: str) -> dict:
         }],
         "outbounds": [{"tag": "direct", "protocol": "freedom"},
                       {"tag": "block", "protocol": "blackhole"}],
-        "routing": {"rules": [{"type": "field", "ip": ["geoip:private"],
-                               "outboundTag": "block"}]},
     }
 
 
