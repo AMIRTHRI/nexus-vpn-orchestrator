@@ -285,6 +285,7 @@ def create_service_user() -> None:
     except KeyError:
         raise RuntimeError(f"Dedicated group {RUN_USER} is missing after user creation.")
     os.chown(BASE, 0, gid)
+    os.chown(ETC_DIR, 0, gid)
     BASE.chmod(0o750)
     BIN_DIR.chmod(0o755)
     ETC_DIR.chmod(0o750)
