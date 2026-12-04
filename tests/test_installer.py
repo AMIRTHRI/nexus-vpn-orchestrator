@@ -1,6 +1,5 @@
 import unittest
 import uuid
-from urllib.parse import urlparse, parse_qs
 
 import nexus_installer as installer
 
@@ -31,10 +30,13 @@ class ServerConfigTests(unittest.TestCase):
         self.assertEqual(inbound['streamSettings']['security'], 'none')
         self.assertEqual(inbound['settings']['clients'][0]['id'], uid)
 
-    def test_release_parser_accepts_sha256(self):
-        import re
-        sample = 'SHA256= abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
-        self.assertIsNotNone(re.search(r'(?m)^\\s*256=\\s*([0-9a-fA-F]{64})\\s*$', '256= ' + 'a'*64))
+    def test_release_parser_accepts_official_sha256_line(self):
+        digest = "a" * 64
+        self.assertEqual(installer.parse_sha256_digest("SHA256= " + digest), digest)
+        with self.assertRaises(RuntimeError):
+            installer.parse_sha256_digest("not-a-checksum")
+
+
 
 
 if __name__ == '__main__':
