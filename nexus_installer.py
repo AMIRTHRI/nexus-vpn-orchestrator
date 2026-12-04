@@ -195,7 +195,7 @@ def sha256(data: bytes) -> str:
 
 
 def parse_sha256_digest(text: str) -> str:
-    match = re.search(r"(?im)^.*256=\\s*([0-9a-fA-F]{64})\\s*$", text)
+    match = re.search(r"(?im)^.*256=\s*([0-9a-fA-F]{64})\s*$", text)
     if not match:
         raise RuntimeError("The official .dgst file contains no valid SHA-256 value.")
     return match.group(1).lower()
