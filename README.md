@@ -90,6 +90,16 @@ journalctl -u nexus-xray -f
 systemctl restart nexus-xray
 ```
 
+پشتیبان‌گیری دستی:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --backup
+```
+
+به‌روزرسانی امن Xray با بکاپ، اعتبارسنجی و rollback در صورت خطا:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --update
+```
+
 حذف سرویس با حفظ credentialها:
 ```bash
 python3 /data/nexus-downloads/nexus_installer.py --uninstall
