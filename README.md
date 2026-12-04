@@ -1,12 +1,11 @@
 # NEXUS VPN ORCHESTRATOR
 
-**A safety-first personal VPN/proxy host manager with capability-aware deployment, service lifecycle, device profiles, backup/restore and connectivity verification.**
+**Safety-first host diagnostics and personal VPN deployment for supported Linux machines.**
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Linux-555?logo=linux)
-![Engine](https://img.shields.io/badge/Engine-Xray--core-247BA0)
-![Transport](https://img.shields.io/badge/Transport-VLESS%20%2B%20WebSocket%20%2B%20HTTPS-success)
 ![CI](https://github.com/AMIRTHRI/nexus-vpn-orchestrator/actions/workflows/tests.yml/badge.svg)
+![Version](https://img.shields.io/badge/Version-0.4.0-blue)
 
 **PROGRAMMER : AMIR TAHERI**  
 GitHub: [@AMIRTHRI](https://github.com/AMIRTHRI)
@@ -15,218 +14,216 @@ GitHub: [@AMIRTHRI](https://github.com/AMIRTHRI)
 
 ## فارسی
 
-NEXUS یک ابزار مدیریت VPN شخصی است که ابتدا محیط سرور را بررسی می‌کند، سپس در صورت سازگاری، سرویس Xray را با پروتکل VLESS و انتقال WebSocket نصب و مدیریت می‌کند. برای InstaBox مسیر HTTPS/WebSocket را در نظر گرفته؛ چون Public Port آن سرویس وب را منتشر می‌کند و WebSocket را عبور می‌دهد، اما پشتیبانی عمومی UDP در مستندات آن تضمین نشده است.
+NEXUS یک ابزار برای بررسی قابلیت‌های واقعی ماشین و راه‌اندازی کنترل‌شده سرویس شخصی VPN با Xray است. نسخه InstaBox از VLESS روی WebSocket پشت HTTPS استفاده می‌کند؛ به TUN، WireGuard kernel module یا NET_ADMIN نیاز ندارد.
 
-### قابلیت‌های نسخه 1.0.0
+### نکته مهم درباره ماشین InstaBox تو
 
-- رابط تعاملی ترمینال با بنر اختصاصی و نام توسعه‌دهنده
-- تشخیص سیستم‌عامل، کرنل، معماری، Container، CPU، RAM و Disk
-- بررسی TUN، قابلیت‌های Linux و وضعیت سوکت‌های TCP/UDP محلی
-- ماتریس سازگاری پروتکل‌ها با تصمیم محافظه‌کارانه درباره UDP
-- دریافت آخرین نسخه Stable از Xray از GitHub رسمی و بررسی SHA256 فایل انتشار
-- نصب سرویس systemd با کاربر غیرممتاز و تنظیمات سخت‌سازی‌شده
-- نصب VLESS + WebSocket روی پورت محلی و تولید لینک شخصی برای گوشی
-- ساخت QR در صورت نصب بودن qrencode یا بسته اختیاری qrcode
-- افزودن و لغو پروفایل دستگاه‌های شخصی
-- مشاهده وضعیت سرویس و تست WebSocket محلی/عمومی
-- تست واقعی کلاینت Xray از طریق مسیر عمومی و بررسی عبور ترافیک
-- پشتیبان‌گیری، بازگردانی با بررسی SHA256، به‌روزرسانی و حذف کنترل‌شده
-- تأیید دستی صریح قبل از عملیات تغییردهنده
-- تست‌های خودکار و CI برای Python 3.10 تا 3.13
+تصاویر ارسالی این مشخصات را نشان می‌دهند:
+- نام ماشین: `connect`
+- وضعیت: Running
+- قالب: `minimal`
+- منابع نمایش‌داده‌شده: ۲ vCPU، چهار گیگابایت RAM و ۲۰ گیگابایت دیسک
+- Network policy: `Open: connects anywhere`
 
-## نصب و اجرا
+این گزینه Open مربوط به ارتباطات خروجی ماشین است؛ به معنی باز شدن پورت ورودی عمومی نیست. آن را برای دسترسی به GitHub و اینترنت خروجی فعلاً تغییر نده. انتشار پورت ورودی از تب Ports انجام می‌شود.
 
-نیازمندی: Linux، Python 3.10 یا جدیدتر. نصب سرویس نیازمند Root و systemd است.
+طبق مستندات جاری InstaBox، قالب minimal بر پایه Debian 13 است و Python 3، git و curl در ابزارهای پایه قرار دارند. خطای `apt install python` طبیعی است؛ بسته‌ای با این نام در Debian جایگزین مستقیم ندارد. NEXUS را با `python3` اجرا کن.
 
-    git clone https://github.com/AMIRTHRI/nexus-vpn-orchestrator.git
-    cd nexus-vpn-orchestrator
-    python3 nexus.py
+### نصب روی InstaBox
 
-بررسی وضعیت ماشین:
+قبل از نصب:
+1. از داشبورد روی **Save snapshot** بزن تا امکان بازگشت داشته باشی.
+2. مطمئن شو ماشین Running است و از پلن پولی برای VPN شخصی استفاده می‌کنی؛ Terms پلن رایگان را برای relay عمومی اینترنت منع می‌کند.
+3. در ترمینال ماشین، دستور زیر را اجرا کن. این دستور فایل نصب‌کننده را از GitHub می‌گیرد و فقط بررسی اولیه انجام می‌دهد:
 
-    sudo python3 nexus.py report
+```bash
+mkdir -p /data/nexus-downloads && curl -fsSL https://raw.githubusercontent.com/AMIRTHRI/nexus-vpn-orchestrator/main/nexus_installer.py -o /data/nexus-downloads/nexus_installer.py && python3 /data/nexus-downloads/nexus_installer.py --check
+```
 
-ماتریس مخصوص InstaBox:
+برنامه نصب آزمایشی:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --dry-run
+```
 
-    sudo python3 nexus.py matrix --platform instabox
+نصب واقعی سرویس:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --install
+```
 
-نمایش نقشه نصب بدون هیچ تغییری:
+اسکریپت قبل از تغییر سیستم عبارت دقیق `INSTALL NEXUS XRAY` را درخواست می‌کند. نصب فقط پس از وارد کردن عبارت انجام می‌شود. Xray از release رسمی دریافت و SHA-256 آن با فایل رسمی `.dgst` تطبیق داده می‌شود. سرویس با کاربر لینوکسی جداگانه و systemd اجرا می‌شود.
 
-    sudo python3 nexus.py dry-run --platform instabox --publish --port 18080
+### انتشار پورت
 
-### نصب روی همان ماشین InstaBox
+بعد از نصب موفق:
+1. در داشبورد InstaBox، ماشین `connect` را باز کن.
+2. به تب **Ports** برو.
+3. پورت TCP شماره **10000** را Public منتشر کن.
+4. URL HTTPS ساخته‌شده را کپی کن.
 
-ابتدا داخل همان ماشین InstaBox، مخزن را دریافت کن و مطمئن شو ابزار رسمی انتشار پورت instabox-port در دسترس است. سپس:
+سپس در ترمینال ماشین اجرا کن و آدرس واقعی را جایگزین کن:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --client-url https://YOUR-PUBLISHED-HOST
+```
 
-    sudo python3 nexus.py install --platform instabox --publish --port 18080 --label amir-phone
+فایل لینک VLESS در مسیر زیر ایجاد می‌شود:
+```
+/data/nexus-xray/client-vless-uri.txt
+```
+این فایل حاوی credential اتصال است؛ عمومی‌اش نکن و برای دیگران نفرست. آن را در V2RayNG یا کلاینت سازگار وارد کن.
 
-برنامه قبل از تغییر سیستم، طرح نصب را نمایش می‌دهد و برای ادامه عبارت دقیق زیر را می‌خواهد:
+**تأیید نهایی:** فعال بودن systemd فقط وضعیت محلی سرویس را ثابت می‌کند. تا وقتی کلاینت گوشی handshake موفق و انتقال ترافیک را نشان نداده، اتصال عمومی تأیید نشده است. Public port نیز هرکسی را که URL دارد به وب‌سرویس می‌رساند؛ از آن برای انتشار پنل مدیریتی بدون احراز هویت استفاده نکن.
 
-    INSTALL NEXUS PERSONAL VPN
+### مدیریت سرویس
 
-این عملیات:
-1. نسخه Stable رسمی Xray را از GitHub دریافت می‌کند.
-2. فایل .dgst رسمی را می‌خواند و SHA256 آرشیو را بررسی می‌کند.
-3. فایل‌ها و تنظیمات را در /data/nexus ذخیره می‌کند.
-4. یک کاربر سیستمی غیرممتاز و سرویس systemd می‌سازد.
-5. VLESS/WebSocket را روی پورت محلی انتخاب‌شده اجرا می‌کند.
-6. با دستور رسمی instabox-port publish پورت HTTP/WebSocket عمومی ایجاد می‌کند.
-7. لینک VLESS و QR اختیاری دستگاه را می‌سازد.
+وضعیت:
+```bash
+systemctl status nexus-xray --no-pager
+```
 
-اگر پورت را قبلاً منتشر کرده‌ای، به‌جای --publish از hostname همان آدرس HTTPS استفاده کن:
+گزارش زنده:
+```bash
+journalctl -u nexus-xray -f
+```
 
-    sudo python3 nexus.py install --platform instabox --host 18080-YOURMACHINE.instabox.tech --port 18080 --label amir-phone
+راه‌اندازی مجدد:
+```bash
+systemctl restart nexus-xray
+```
 
-پسوند دامنه و hostname را از خروجی واقعی InstaBox کپی کن؛ نمونه بالا فقط قالب را نشان می‌دهد.
+حذف سرویس با حفظ credentialها:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --uninstall
+```
 
-## مدیریت سرویس و دستگاه‌ها
+حذف کامل سرویس، config و credentialها:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --purge
+```
+هر دو عملیات حذف عبارت تأیید جداگانه دارند. پس از حذف، پورت منتشرشده را جداگانه از تب Ports لغو انتشار کن.
 
-    sudo python3 nexus.py status
-    sudo python3 nexus.py logs --lines 100
-    sudo python3 nexus.py verify
-    sudo python3 nexus.py verify --full
-    sudo python3 nexus.py list-clients
-    sudo python3 nexus.py add-client --label amir-tablet
-    sudo python3 nexus.py remove-client --label amir-tablet
-    sudo python3 nexus.py backup
-    sudo python3 nexus.py update
-    sudo python3 nexus.py tune --platform instabox
+### SSH چیست و چطور استفاده کنم؟
 
-پروفایل هر دستگاه در مسیر زیر با دسترسی محدود ذخیره می‌شود:
+SSH برای ورود امن از گوشی یا کامپیوتر به ترمینال همین ماشین است؛ مثلاً اجرای دستور، انتقال فایل و مدیریت سرویس. SSH خودش VPN نیست.
 
-    /data/nexus/clients/
+در Termux گوشی:
+```bash
+pkg update -y && pkg install openssh -y
+```
 
-### انتقال کانفیگ به گوشی
+سپس دستور SSH را از داشبورد InstaBox کپی و در Termux اجرا کن. در اولین اتصال، اثر انگشت کلید میزبان را بررسی و تأیید کن. توکن SSH مثل رمز عبور است؛ هرکس آن را داشته باشد می‌تواند وارد ماشین شود. توکن دیده‌شده در تصویر را افشا‌شده فرض کن، از بخش Connect → SSH tokens آن را revoke کن و توکن تازه بساز. هیچ‌وقت توکن را در GitHub یا چت منتشر نکن.
 
-از ترمینال کامپیوتر خودت که با CLI رسمی InstaBox وارد حساب شده‌ای، فایل را از ماشین دریافت کن. به‌جای MACHINE نام ماشین خودت را قرار بده:
+### رفع خطای Python
 
-    instabox cp MACHINE:/data/nexus/clients/amir-phone.png .
-    instabox cp MACHINE:/data/nexus/clients/amir-phone.txt .
+این دستور اشتباه است:
+```bash
+apt install python
+```
 
-فایل PNG را باز کن و QR را در برنامه کلاینت اندروید اسکن کن؛ یا فایل TXT را باز کن و لینک VLESS را در کلاینتی که از VLESS + WebSocket + TLS پشتیبانی می‌کند وارد کن. اگر QR تولید نشده، نسخه TXT همچنان در دسترس است.
+این را بررسی کن:
+```bash
+python3 --version
+python3 -m pip --version
+```
 
-لینک VLESS را فقط در برنامه کلاینت دستگاه شخصی خودت وارد کن. UUID هر دستگاه نقش اعتبارنامه آن را دارد؛ آن را در issue عمومی، گروه یا مخزن منتشر نکن.
-
-### TCP tuning (optional)
-
-NEXUS می‌تواند پشتیبانی کرنل از BBR را بررسی کند. روی یک Linux VPS معمولی که مدیریت تنظیمات کرنل آن در اختیار توست، پروفایل اختیاری BBR + fq پس از تأیید صریح اعمال می‌شود و مقدارهای قبلی برای بازگردانی ذخیره می‌شوند:
-
-    sudo python3 nexus.py tune --platform linux
-    sudo python3 nexus.py tune --apply --platform linux
-    sudo python3 nexus.py tune --revert --platform linux
-
-**روی InstaBox این پروفایل را اعمال نکن.** فقط دستور بررسی را با --platform instabox اجرا کن. BBR یک انتخاب برای کنترل ازدحام TCP است، نه تضمین افزایش سرعت؛ محدودیت پهنای‌باند، خروجی شبکه یا زمان اجرای پلن را دور نمی‌زند. قبل و بعد از هر تغییر، latency و throughput را اندازه بگیر.
-
-### بازیابی و حذف
-
-برای بازگردانی، مسیر یک پوشه پشتیبان را از خروجی دستور backup بردار:
-
-    sudo python3 nexus.py restore --backup /data/nexus/backups/backup-YYYYMMDDTHHMMSSZ-XXXXXX
-
-حذف سرویس و نگهداری پیکربندی/پشتیبان:
-
-    sudo python3 nexus.py uninstall
-
-حذف کامل داده‌ها پس از ساخت یک نسخه پشتیبان خارج از پوشه اصلی:
-
-    sudo python3 nexus.py uninstall --purge-data
-
-حذف کامل پورت منتشرشده از داشبورد یا CLI مدیریتی InstaBox انجام می‌شود. دستور زیر فقط راهنمای حذف را نمایش می‌دهد؛ ابزار داخل ماشین به‌تنهایی مجوز حذف پورت از حساب را تضمین نمی‌کند:
-
-    sudo python3 nexus.py uninstall --unpublish
-
-### QR اختیاری
-
-بدون وابستگی اضافه، NEXUS لینک متنی را تولید می‌کند. برای تولید QR می‌توانی یکی از این دو را نصب کنی:
-
-    sudo apt-get update && sudo apt-get install -y qrencode
-
-یا:
-
-    python3 -m pip install 'qrcode[pil]'
+اگر Python 3 واقعاً نصب نبود:
+```bash
+apt-get update && apt-get install -y python3 python3-venv python3-pip ca-certificates curl
+```
 
 ---
 
 ## English
 
-NEXUS inspects the actual host before recommending a VPN/proxy deployment path. It detects OS and architecture details, container hints, resources, TUN availability, effective Linux capabilities, local socket tables and available firewall tooling.
+NEXUS performs host preflight and installs a personal Xray VLESS-WebSocket service for a supported InstaBox Linux machine. It intentionally avoids kernel VPN modules and TUN mode because those are not necessary for this TCP/WebSocket transport.
 
-### Features in v1.0.0
+### InstaBox-specific deployment
 
-- Interactive terminal UI with branded banner
-- OS, kernel, architecture, init and container detection
-- CPU, RAM, disk, Docker and TUN inspection
-- Conservative protocol compatibility matrix
-- Latest stable Xray release discovery from the official GitHub API
-- Official SHA256 digest verification before binary installation
-- Hardened systemd unit running under a dedicated unprivileged account
-- VLESS/WebSocket service and per-device URI generation
-- Optional QR output
-- Device add/revoke operations
-- Local/public WebSocket checks and full Xray client traffic test
-- Backup, integrity-checked restore, update and uninstall
-- Explicit confirmation before host mutations
-- Unit tests and GitHub Actions for Python 3.10–3.13
+The provided screenshots show a running `minimal` machine named `connect`, 2 vCPU, 4 GiB RAM, a displayed 20 GiB disk, and outbound network policy set to `Open: connects anywhere`. Open is an outbound egress policy; it does not publish inbound ports. Keep it unchanged for the initial GitHub download and proxy egress.
 
-## InstaBox-specific behavior
+The current InstaBox documentation says Python 3, git and curl are included in the common base tools for Debian templates. Use `python3`; do not try to install a package literally named `python`.
 
-- Public ports are HTTP(S) endpoints for services inside the machine.
-- WebSocket upgrades are supported by the InstaBox port proxy.
-- The public endpoint is reachable by anyone with its URL; NEXUS therefore relies on VLESS UUID authentication. The URI itself is a secret.
-- Web ports use local ports 1024–65535.
-- Raw TCP is a separate preview feature; it is not UDP forwarding and does not make WireGuard available.
-- The machine must be running. Paid plans can configure idle auto-suspend; see current plan limits.
-- NEXUS does not attempt to bypass platform restrictions or maintain a machine with artificial activity.
+1. Save a machine snapshot.
+2. Download the installer and inspect the host:
+```bash
+mkdir -p /data/nexus-downloads && curl -fsSL https://raw.githubusercontent.com/AMIRTHRI/nexus-vpn-orchestrator/main/nexus_installer.py -o /data/nexus-downloads/nexus_installer.py && python3 /data/nexus-downloads/nexus_installer.py --check
+```
+3. Review the no-change plan:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --dry-run
+```
+4. Install:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --install
+```
+5. In InstaBox Dashboard → machine → Ports, publish TCP port 10000 as a public HTTPS URL.
+6. Generate the client URI using the exact URL:
+```bash
+python3 /data/nexus-downloads/nexus_installer.py --client-url https://YOUR-PUBLISHED-HOST
+```
 
-## Important usage and security restrictions
+Client URI is written to `/data/nexus-xray/client-vless-uri.txt` with mode 0600. Import it into an Xray-compatible client. Public connectivity and client handshake are not claimed until independently tested.
 
-**Personal use only.** Current InstaBox Terms allow VPN/proxy traffic for the customer's own traffic on paid plans, subject to the agreement. The free plan does not allow a VPN/proxy relay carrying general Internet traffic. Open proxies, public VPN exits and forwarding third-party traffic are prohibited. Use profiles only on devices you own and for your own traffic. Verify your current plan and the latest Terms before installation.
+### Commands
 
-## Honest verification model
+```bash
+systemctl status nexus-xray --no-pager
+journalctl -u nexus-xray -f
+systemctl restart nexus-xray
+python3 /data/nexus-downloads/nexus_installer.py --uninstall
+python3 /data/nexus-downloads/nexus_installer.py --purge
+```
 
-1. **Service active** — systemd is running the process.
-2. **Local WebSocket** — the local listener returns HTTP 101.
-3. **Public WebSocket** — the HTTPS endpoint returns HTTP 101.
-4. **Full client traffic** — a temporary Xray client completes VLESS over the public endpoint and sends an HTTPS request.
-5. **Phone test** — still needs to be tested from the actual Android device.
+Uninstall keeps the private config by default. Purge removes the local credentials after a separate confirmation. Unpublish the HTTPS port separately in the dashboard.
 
-A local UDP bind or an active process is never reported as public WireGuard connectivity.
+### SSH
 
-## Data and secrets
+SSH opens a secure remote shell into your machine. It is useful for running commands, managing systemd and transferring files; it is not the VPN transport itself. On Android Termux, install the client with `pkg install openssh`, then use the one-line command shown in the InstaBox Connect section. An SSH token acts like a password and must be revoked if exposed.
 
-- Server state and configuration: /data/nexus/conf
-- Xray binary: /data/nexus/bin/xray
-- Backups: /data/nexus/backups
-- Per-device connection profiles: /data/nexus/clients
-- The URI/UUID is sensitive. Profile files are created with mode 0600.
-- NEXUS does not create an admin web panel or expose an unauthenticated SOCKS/HTTP proxy.
+## Other tools
+
+```bash
+python3 nexus.py --report
+python3 nexus.py --matrix --platform instabox
+python3 nexus.py --dry-run --panel 3x-ui --platform instabox
+python3 nexus_deploy.py --panel-check 3x-ui --instabox
+python3 -m unittest discover -s tests -v
+```
+
+## Panel choice notes
+
+- 3X-UI is a multi-protocol Xray panel, but its upstream README explicitly says personal use only and not production.
+- Hiddify's official install guide lists Ubuntu versions; the supplied InstaBox machine is using the minimal Debian template.
+- WireGuard, Hysteria2 and TUIC require UDP ingress. Do not assume they work through the standard HTTPS public-port feature.
+- This InstaBox adapter deploys Xray directly; no public management panel is exposed.
+
+## Safety boundary
+
+The InstaBox installer:
+- supports Debian/Ubuntu amd64 with a working systemd and persistent `/data`;
+- downloads an official stable Xray release and verifies its `.dgst` SHA-256;
+- creates a dedicated unprivileged service user;
+- validates the Xray config before enabling the systemd unit;
+- requires explicit confirmation before changes;
+- does not install kernel modules, modify firewall rules, or change sysctl;
+- writes client credentials with restrictive permissions;
+- does not claim public reachability based on local service status.
+
+The release is not labelled production-ready until tested on the user's actual machine and Android client.
 
 ## Project structure
 
-    .
-    ├── nexus.py
-    ├── tests/
-    │   ├── test_nexus.py\n│   └── test_adapters.py
-    ├── docs/
-    │   ├── ARCHITECTURE.md
-    │   ├── INSTABox-NOTES.md
-    │   ├── RESEARCH-DECISION.md
-    │   └── DEPLOYMENT-INSTABOX.md
-    ├── .github/workflows/tests.yml
-    ├── SECURITY.md
-    ├── pyproject.toml
-    └── CHANGELOG.md
-
-## Upstream references
-
-- [InstaBox Public and Private Ports](https://instabox.sh/docs/access/ports)
-- [InstaBox Terms](https://instabox.sh/terms)
-- [InstaBox machine storage](https://instabox.sh/docs/machines/storage)
-- [Xray-core releases](https://github.com/XTLS/Xray-core/releases)
-- [Xray official install and digest verification](https://xtls.github.io/en/document/install)
-- [Xray VLESS inbound](https://xtls.github.io/en/config/inbounds/vless.html)
-- [Xray WebSocket transport](https://xtls.github.io/en/config/transports/websocket.html)
+```text
+.
+├── nexus.py
+├── nexus_deploy.py
+├── nexus_installer.py
+├── nexus_core.py
+├── nexus_adapters/
+├── tests/
+├── docs/
+└── .github/workflows/tests.yml
+```
 
 ## License
 
-No license has been selected. Until a license is added, standard copyright applies and reuse is not automatically granted.
+No license has been selected yet. Public visibility does not grant a third party permission to reuse or redistribute the code. Standard copyright applies until a license is added.
