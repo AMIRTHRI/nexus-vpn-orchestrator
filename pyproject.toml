@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-vpn-orchestrator"
-version = "0.3.0"
-description = "Capability-aware, safety-first VPN/proxy host diagnostics and deployment planning"
+version = "0.4.0"
+description = "Capability-aware VPN/proxy diagnostics and InstaBox Xray personal deployment"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "All rights reserved; no open-source license selected yet" }
@@ -15,9 +15,10 @@ dependencies = []
 [project.scripts]
 nexus-vpn = "nexus:main"
 nexus-deploy = "nexus_deploy:main"
+nexus-installer = "nexus_installer:main"
 
 [tool.setuptools]
-py-modules = ["nexus", "nexus_core", "nexus_deploy"]
+py-modules = ["nexus", "nexus_core", "nexus_deploy", "nexus_installer"]
 packages = ["nexus_adapters"]
 
 [tool.ruff]
