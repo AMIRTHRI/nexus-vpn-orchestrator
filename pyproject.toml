@@ -4,22 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-vpn-orchestrator"
-version = "1.0.0"
-description = "Safety-first personal Xray VPN service manager and host diagnostics"
+version = "0.3.0"
+description = "Capability-aware, safety-first VPN/proxy host diagnostics and deployment planning"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "All rights reserved; no open-source license selected yet" }
 authors = [{ name = "AMIR TAHERI" }]
 dependencies = []
 
-[project.optional-dependencies]
-qr = ["qrcode[pil]>=7.4"]
-
 [project.scripts]
-nexus = "nexus:main"
+nexus-vpn = "nexus:main"
+nexus-deploy = "nexus_deploy:main"
 
 [tool.setuptools]
-py-modules = ["nexus"]
+py-modules = ["nexus", "nexus_core", "nexus_deploy"]
+packages = ["nexus_adapters"]
 
 [tool.ruff]
 line-length = 100
